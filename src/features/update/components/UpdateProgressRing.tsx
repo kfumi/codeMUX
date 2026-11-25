@@ -3,26 +3,24 @@ import { cn } from '@/lib/utils';
 /**
  * 更新下载进度环 —— 图标轨/侧栏页脚里的进度表达。
  *
- * 为什么不沿用「转圈 + 百分比文字」:图标轨格只有 40×40,文字塞不下;而侧栏
- * 页脚虽然有文字,一个纯转圈看不出「还剩多少」。环把两者合并:环本身就是进度,
- * 中心再放百分比(桌面格)/ 由旁边的行文字承担(窄屏行)。
+ * 尺寸刻意与相邻图标一致(图标轨 18px):它占的是同一个 40×40 热区里的图标位,
+ * 比邻居大一圈会显得突兀。因此**环心不放百分比** —— 18px 里塞不下 9px 文字还
+ * 保持可读。百分比由 aria-label / tooltip / 窄屏行文字承担,环本身只表达「画到
+ * 哪儿了」。
  *
  * 总量未知(`percent === null`)时退化为不确定态:一段 25% 的弧持续旋转,
  * 不画假百分比(与关于页进度条同一口径)。
  */
 export function UpdateProgressRing({
   percent,
-  size = 32,
-  strokeWidth = 3,
-  label = false,
+  size = 18,
+  strokeWidth = 2,
   className,
 }: {
   /** 0–100;null = 总量未知(不确定态)。 */
   percent: number | null;
   size?: number;
   strokeWidth?: number;
-  /** 是否在环心显示百分比文字(桌面图标轨格用)。 */
-  label?: boolean;
   className?: string;
 }) {
   const radius = (size - strokeWidth) / 2;
@@ -37,7 +35,7 @@ export function UpdateProgressRing({
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={percent ?? undefined}
-      className={cn('relative inline-flex shrink-0 items-center justify-center', className)}
+      className={cn('inline-flex shrink-0 items-center justify-center', className)}
       style={{ width: size, height: size }}
     >
       <svg
@@ -68,11 +66,6 @@ export function UpdateProgressRing({
           className={determinate ? 'transition-[stroke-dashoffset] duration-normal ease-motion-out' : undefined}
         />
       </svg>
-      {label && (
-        <span className="absolute inset-0 flex items-center justify-center text-ui-micro font-medium tabular-nums text-foreground">
-          {determinate ? `${percent}%` : ''}
-        </span>
-      )}
     </span>
   );
 }

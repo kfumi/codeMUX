@@ -67,7 +67,8 @@ export function getUpdateEntryView(
     const percent = getUpdatePercent(progress);
     return {
       label: percent === null ? '下载中' : `下载中 ${percent}%`,
-      hint: '正在下载更新',
+      // 图标轨里的环只表达「画到哪儿了」,精确百分比走 tooltip。
+      hint: percent === null ? '正在下载更新' : `正在下载更新 ${percent}%`,
       disabled: true,
       tone: 'busy',
     };

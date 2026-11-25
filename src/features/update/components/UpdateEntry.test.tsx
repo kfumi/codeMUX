@@ -95,7 +95,7 @@ describe('UpdateEntry', () => {
     expect(circle?.className).toContain('text-primary-foreground');
   });
 
-  it('下载阶段桌面格显示进度环与环心百分比(回归:此前只有转圈,没有进度)', async () => {
+  it('下载阶段桌面格显示与相邻图标同尺寸的进度环,百分比走 aria-label 与 tooltip', async () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
     mockUpdaterState.stage = 'downloading';
     mockUpdaterState.progress = { totalBytes: 100, downloadedBytes: 42 };
@@ -106,11 +106,14 @@ describe('UpdateEntry', () => {
     expect(button.disabled).toBe(true);
     const ring = screen.getByRole('progressbar', { name: '更新下载进度' });
     expect(ring.getAttribute('aria-valuenow')).toBe('42');
-    // 环心百分比是图标格里唯一的文字。
-    expect(button.textContent).toBe('42%');
+    // 环与图标轨邻居同尺寸(18px),环心不放文字 —— 图标格里没有任何文字。
+    expect(ring.style.width).toBe('18px');
+    expect(button.textContent).toBe('');
+    // 精确百分比在 tooltip 里。
+    expect(screen.getByText('正在下载更新 42%')).toBeTruthy();
   });
 
-  it('下载阶段窄屏行保留文字百分比,环只画弧不带中心文字', async () => {
+  it('下载阶段窄屏行保留文字百分比', async () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
     mockUpdaterState.stage = 'downloading';
     mockUpdaterState.progress = { totalBytes: 100, downloadedBytes: 42 };

@@ -33,8 +33,10 @@ const TONE_ICON = {
  * 没有 hover，文字必须露出来，也就不铺圆。两种形态的 `aria-label` 都取
  * `view.label`，测试与无障碍名不随形态漂移。
  *
- * 下载阶段两种形态都换成**进度环**：图标轨格放不下文字，环心显示百分比；窄屏行
- * 文字里本来就有百分比，环只画弧。环比「转圈 + 文字」多表达了「还剩多少」。
+ * 下载阶段两种形态都换成**进度环**，尺寸与相邻图标一致（18px，不铺圆）：环比
+ * 转圈多表达了「还剩多少」，而环心不放百分比 —— 图标格只有 40px，塞进去的
+ * 9px 数字既挤又和邻居不协调。精确百分比由 aria-label / tooltip 给出，窄屏行
+ * 本来就有文字，在那里直接露出。
  *
  * 下载完成(`ready`)后入口仍可点：点开安装指引（保存内容 → 退出 → 向导安装），
  * 用户确认后应用才退出并交给 NSIS 安装向导 —— 下载不等于安装。
@@ -138,15 +140,13 @@ export function UpdateEntry() {
             )}
           >
             {downloading ? (
-              isNarrow ? (
-                <>
-                  <UpdateProgressRing percent={percent} size={16} strokeWidth={2} />
-                  <span className="flex-1 text-left">{view.label}</span>
-                </>
-              ) : (
-                // 36px:40×40 热区里留 2px 呼吸,同时给环心的 9px 百分比留出读数空间。
-                <UpdateProgressRing percent={percent} size={36} strokeWidth={3} label />
-              )
+              // 环与相邻图标同尺寸(18px),百分比不进环心 —— 图标轨里它只表达
+              // 「画到哪儿了」,具体百分比由 aria-label 与 tooltip 给出;窄屏行
+              // 本来就有文字,百分比在那里露出。
+              <>
+                <UpdateProgressRing percent={percent} />
+                {isNarrow && <span className="flex-1 text-left">{view.label}</span>}
+              </>
             ) : isNarrow ? (
               <>
                 <Icon
