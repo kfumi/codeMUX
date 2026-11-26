@@ -384,6 +384,78 @@ describe('SessionRuntime subagent query lifecycle', () => {
     runtime.shutdown();
   });
 
+  it('does not synthesize a continuation boundary while a tool is still running', async () => {
+    // 回归:10s 静默窗口只看「内容事件」。一个跑超过 10s 的 Bash 调用在
+    // tool_started → tool_finished 之间没有任何事件,计时器曾在工具执行中途
+    // 把回合判死 —— 之后到达的正文全部落在「已结束」回合之外,界面没有
+    // loading、整轮被折叠成「已处理」,而 agent 其实还在干活。
+    runtime.continuationQuiescenceMs = 120;
+    await runtime.sendInput('launch agent');
+    await flush();
+    query.pushMessage({ type: 'result', subtype: 'success', is_error: false, result: 'launched' });
+    await flush();
+    const emittedAfterFirstTurn = harness.emitted.length;
+
+    // 续跑轮开始干活:先出一条正文,再发起一个长工具调用。
+    query.pushMessage({
+      type: 'assistant',
+      uuid: 'assistant-continuation',
+      session_id: 'native-1',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Running the test suite' }] },
+    });
+    query.pushMessage({
+      type: 'assistant',
+      uuid: 'assistant-continuation-tool',
+      session_id: 'native-1',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'toolu_long', name: 'Bash', input: { command: 'npm test' } }],
+      },
+    });
+    await flush();
+
+    // 工具执行期间静默远超静默窗口:此时不能合成回合边界。
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const duringTool = harness.emitted.slice(emittedAfterFirstTurn)
+      .filter((event) => event.type === 'turn_finished');
+    expect(duringTool).toHaveLength(0);
+
+    // 工具结束、再出一段正文后,静默才真正代表续跑轮结束。
+    query.pushMessage({
+      type: 'user',
+      uuid: 'tool-result-long',
+      session_id: 'native-1',
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'toolu_long', content: 'all green' }],
+      },
+    });
+    query.pushMessage({
+      type: 'assistant',
+      uuid: 'assistant-continuation-2',
+      session_id: 'native-1',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Tests pass' }] },
+    });
+    await flush();
+
+    await vi.waitFor(() => {
+      expect(
+        harness.emitted.slice(emittedAfterFirstTurn).filter((event) => event.type === 'turn_finished'),
+      ).toHaveLength(1);
+    }, { timeout: 5_000 });
+
+    // 边界必须在工具结束之后,而不是插在工具中间。
+    const continuation = harness.emitted.slice(emittedAfterFirstTurn);
+    const toolFinishedIndex = continuation.findIndex(
+      (event) => event.type === 'tool_finished' && event.tool_use_id === 'toolu_long',
+    );
+    const finishIndex = continuation.findIndex((event) => event.type === 'turn_finished');
+    expect(toolFinishedIndex).toBeGreaterThanOrEqual(0);
+    expect(finishIndex).toBeGreaterThan(toolFinishedIndex);
+
+    runtime.shutdown();
+  });
+
   it('closes a pending continuation turn before pushing the next prompt', async () => {
     runtime.continuationQuiescenceMs = 60_000;
     await runtime.sendInput('launch agent');

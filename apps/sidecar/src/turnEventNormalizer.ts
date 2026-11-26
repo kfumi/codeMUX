@@ -182,6 +182,20 @@ export class TurnEventNormalizer {
     })];
   }
 
+  /**
+   * 是否还有已开始、未结束的工具调用。
+   *
+   * 续跑轮的合成边界靠「静默」判断回合结束,但一个跑了几分钟的命令在
+   * `tool_started` → `tool_finished` 之间**一个事件都没有** —— 静默在那里
+   * 不代表回合结束,代表工具正在干活。调用方据此推迟合成边界。
+   */
+  hasPendingTools(): boolean {
+    for (const toolUseId of this.startedToolIds) {
+      if (!this.finishedToolIds.has(toolUseId)) return true;
+    }
+    return false;
+  }
+
   private withSequence<T extends CodeMuxRuntimeEvent>(event: T): T {
     return { ...event, sequence: this.sequence++ } as T;
   }

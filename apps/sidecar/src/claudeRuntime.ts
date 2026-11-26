@@ -86,6 +86,12 @@ const ASK_USER_QUESTION_TIMEOUT_MESSAGE = '等待用户回复超时，请重新�
 /** Silence window after which a pending continuation turn is considered ended. */
 const CONTINUATION_QUIESCENCE_MS = 10_000;
 /**
+ * 续跑轮因「工具还在跑」而推迟合成边界的最长总时长。长命令可以跑很久,所以这个
+ * 上限要远大于静默窗口;它只为兜住「tool_finished 丢了」的病态情况 —— 没有上限
+ * 的话回合会永远挂着。
+ */
+const CONTINUATION_TOOL_DEFERRAL_MS = 60 * 60 * 1_000;
+/**
  * Delay ladder for re-reading the Claude session title: the CLI writes the
  * ai-title asynchronously *after* `result`, so the first reads can still see the
  * first-prompt fallback and must be retried.
@@ -326,6 +332,14 @@ export class SessionRuntime implements SidecarRuntime {
    */
   private continuationQuiescenceTimer: ReturnType<typeof setTimeout> | null = null;
   continuationQuiescenceMs = CONTINUATION_QUIESCENCE_MS;
+  /**
+   * 「工具还在跑」推迟合成边界的总时长上限。续跑轮的 `tool_finished` 万一丢了,
+   * 无限推迟会让回合永远不收尾(界面上一直「工作中」)。超过这个上限就照常收尾 ——
+   * 宁可早收,也不能永久挂着。
+   */
+  continuationToolDeferralMs = CONTINUATION_TOOL_DEFERRAL_MS;
+  /** 本轮续跑轮第一次因为工具未完成而推迟的时刻(没有推迟时为 null)。 */
+  private continuationToolDeferralSince: number | null = null;
   /** 原生标题同步：首轮结束后主动让 Claude 生成一次标题（成功即止，失败可再试）。 */
   private claudeTitleSynced = false;
   private claudeTitleInFlight = false;
@@ -1932,6 +1946,22 @@ export class SessionRuntime implements SidecarRuntime {
     if (!this.continuationNormalizer || this.turnActive) return;
     this.continuationQuiescenceTimer = setTimeout(() => {
       this.continuationQuiescenceTimer = null;
+      // 静默 ≠ 回合结束:一个长工具调用在 started → finished 之间没有任何事件。
+      // 这时合成边界会把仍在运行的回合判死,之后到达的内容全部落在回合之外
+      // (界面没有 loading、整轮被折叠成「已处理」)。工具还在跑就重新计时,
+      // 真正结束(工具结束且再静默一轮)才收尾。
+      if (this.continuationNormalizer?.hasPendingTools()) {
+        const since = this.continuationToolDeferralSince ?? Date.now();
+        this.continuationToolDeferralSince = since;
+        if (Date.now() - since < this.continuationToolDeferralMs) {
+          writeLog('[claude-task]', 'continuation quiescence deferred: tool still running');
+          this.armContinuationQuiescence();
+          return;
+        }
+        // 兜底:工具结果帧可能永远不来了。不能无限挂着,照常收尾。
+        writeLog('[claude-task]', 'continuation quiescence deferral cap reached; closing anyway');
+      }
+      this.continuationToolDeferralSince = null;
       this.finishPendingContinuation('quiescence', 'completed');
     }, this.continuationQuiescenceMs);
     this.continuationQuiescenceTimer.unref?.();
@@ -1944,6 +1974,7 @@ export class SessionRuntime implements SidecarRuntime {
    */
   private finishPendingContinuation(reason: string, outcome: TurnOutcome['outcome']): void {
     this.clearContinuationQuiescence();
+    this.continuationToolDeferralSince = null;
     if (!this.continuationNormalizer || this.turnEventNormalizer) return;
     writeLog('[claude-task]', `continuation turn COMPLETE (${reason}, synthesized)`);
     this.emitTurnOutcome({ outcome }, { synthetic: true });

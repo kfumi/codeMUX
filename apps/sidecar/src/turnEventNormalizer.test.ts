@@ -131,4 +131,21 @@ describe('TurnEventNormalizer tool input refresh', () => {
     }]);
   });
 
+  it('reports pending tools until every started tool has finished', () => {
+    const normalizer = new TurnEventNormalizer('session-1', () => 'event-1');
+
+    expect(normalizer.hasPendingTools()).toBe(false);
+
+    normalizer.accept({ kind: 'tool_started', toolUseId: 'tool-1', name: 'Bash', input: {} });
+    expect(normalizer.hasPendingTools()).toBe(true);
+
+    normalizer.accept({ kind: 'tool_started', toolUseId: 'tool-2', name: 'Read', input: {} });
+    normalizer.accept({ kind: 'tool_finished', toolUseId: 'tool-1', content: 'ok', isError: false });
+    // 还有一个没结束,仍然欠着。
+    expect(normalizer.hasPendingTools()).toBe(true);
+
+    normalizer.accept({ kind: 'tool_finished', toolUseId: 'tool-2', content: 'ok', isError: false });
+    expect(normalizer.hasPendingTools()).toBe(false);
+  });
+
 });
