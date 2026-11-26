@@ -92,12 +92,12 @@ describe('TitleBar 的顶栏分段', () => {
     const divider = container.querySelector<HTMLElement>('[data-titlebar-split-divider]');
     expect(divider).toBeTruthy();
     expect(divider?.style.left).toBe('var(--titlebar-split)');
-    // 不顶满高度：48px 标题栏里上下各留 10px；2px 宽、半透明 ink，比侧栏
-    // 那条发丝线更醒目。
-    expect(divider?.className).toContain('top-2.5');
-    expect(divider?.className).toContain('bottom-2.5');
-    expect(divider?.className).toContain('w-0.5');
-    expect(divider?.className).toContain('bg-[hsl(var(--foreground)/0.2)]');
+    // 不顶满高度：48px 标题栏里上下各留 12px；1px 宽、半透明 ink —— 比侧栏
+    // 那条发丝线略亮，但不至于读成一条重线。
+    expect(divider?.className).toContain('top-3');
+    expect(divider?.className).toContain('bottom-3');
+    expect(divider?.className).toContain('w-px');
+    expect(divider?.className).toContain('bg-[hsl(var(--foreground)/0.18)]');
     expect(divider?.className).toContain('pointer-events-none');
 
     const leftRegion = container.querySelector<HTMLElement>('[data-titlebar-left-region]');
@@ -113,6 +113,20 @@ describe('TitleBar 的顶栏分段', () => {
 
   it('不分段时不画短分割线', () => {
     const { container } = renderSplit();
+
+    expect(container.querySelector('[data-titlebar-split-divider]')).toBeNull();
+    const leftRegion = container.querySelector<HTMLElement>('[data-titlebar-left-region]');
+    expect(leftRegion?.style.width).toBe('');
+  });
+
+  it('没有会话标题（右侧无内容）时不画短分割线', () => {
+    const { container } = render(
+      <div style={{ '--titlebar-split': '356px' } as CSSProperties}>
+        <TooltipProvider>
+          <TitleBar leftContent={<span>nav</span>} splitAtSidebar />
+        </TooltipProvider>
+      </div>,
+    );
 
     expect(container.querySelector('[data-titlebar-split-divider]')).toBeNull();
     const leftRegion = container.querySelector<HTMLElement>('[data-titlebar-left-region]');

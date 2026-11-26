@@ -129,8 +129,9 @@ export function TitleBar({
     { value: 'System', label: '跟随系统', Icon: Monitor },
   ];
 
-  // 没有左侧控件（无侧栏）时没有可对齐的边界，不拆段。
-  const split = splitAtSidebar && leftContent != null;
+  // 分段只在「有侧栏边界」且「右侧真有标题内容」时成立：没有打开的会话时
+  // 顶栏只有左侧导航控件，凭空画一条线反而像残留的装饰。
+  const split = splitAtSidebar && leftContent != null && rightContent != null;
 
   return (
     <ContextMenu>
@@ -166,7 +167,7 @@ export function TitleBar({
             <span
               aria-hidden="true"
               data-titlebar-split-divider
-              className="pointer-events-none absolute top-2.5 bottom-2.5 w-0.5 -translate-x-1/2 rounded-full bg-[hsl(var(--foreground)/0.2)]"
+              className="pointer-events-none absolute top-3 bottom-3 w-px -translate-x-1/2 rounded-full bg-[hsl(var(--foreground)/0.18)]"
               style={{ left: 'var(--titlebar-split)' }}
             />
           )}
