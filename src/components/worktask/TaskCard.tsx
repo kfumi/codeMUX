@@ -3,7 +3,7 @@ import { cn } from '../../lib/utils';
 import type { WorkTask } from '../../types/workTask';
 import { StatusChip } from './StatusChip';
 import { TaskActions } from './TaskActions';
-import { formatRelativeTime } from './relativeTime';
+import { formatRelativeTime } from '../../lib/relativeTime';
 
 interface TaskCardProps {
   task: WorkTask;

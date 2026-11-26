@@ -3,7 +3,7 @@ import type { WorkTaskColumnId } from './board-columns';
 import { filterTasksForList } from './board-columns';
 import { StatusChip } from './StatusChip';
 import { TaskActions } from './TaskActions';
-import { formatRelativeTime } from './relativeTime';
+import { formatRelativeTime } from '../../lib/relativeTime';
 
 interface TaskListViewProps {
   tasks: WorkTask[];

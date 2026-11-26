@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
   toastLoading: vi.fn(() => 'toast-id'),
+  getRepositoryState: vi.fn(),
 }));
 
 vi.mock('../../lib/facades/shell-facade', () => ({
@@ -45,6 +46,10 @@ vi.mock('../../lib/facades/daemon-facade', () => ({
       updateWorkingPath: vi.fn().mockResolvedValue(undefined),
       touch: vi.fn().mockResolvedValue(undefined),
       getInfo: mocks.getSessionInfo,
+    },
+    // 位置卡片的实时分支兜底查询（只在悬停打开时触发）。
+    git: {
+      getRepositoryState: mocks.getRepositoryState,
     },
   },
 }));
@@ -86,6 +91,7 @@ describe('SessionHeader', () => {
     vi.resetAllMocks();
     useDaemonConnectionStore.setState({ hostForm: 'desktop' });
     mocks.resyncSessionFromNative.mockResolvedValue(3);
+    mocks.getRepositoryState.mockResolvedValue({ currentBranch: 'master' });
     Object.assign(navigator, {
       clipboard: {
         writeText: vi.fn().mockResolvedValue(undefined),
@@ -164,7 +170,7 @@ describe('SessionHeader', () => {
     expect(screen.queryByText('从 CLI 同步历史')).toBeNull();
   });
 
-  it('shows the worktree path chip when the session cwd differs from the project root', () => {
+  it('shows a folder icon that reveals the project location on hover', async () => {
     useAgentStore.setState({
       sessionWorkingPaths: {
         'session-1': 'C:\\Users\\me\\.codemux\\worktrees\\abc123\\shaggy-baboon',
@@ -173,10 +179,34 @@ describe('SessionHeader', () => {
 
     render(<SessionHeader sessionId="session-1" />);
 
-    expect(screen.getByText('shaggy-baboon')).toBeTruthy();
+    // 顶栏不再铺一条长路径 chip，只留文件夹图标。
+    expect(screen.queryByText('shaggy-baboon')).toBeNull();
+    const trigger = screen.getByRole('button', { name: '项目 shaggy-baboon 的详细信息' });
+    expect(trigger.querySelector('.lucide-folder')).toBeTruthy();
+
+    fireEvent.pointerEnter(trigger);
+
+    await waitFor(() => expect(screen.getByText('shaggy-baboon')).toBeTruthy());
+    expect(screen.getByText('C:\\Users\\me\\.codemux\\worktrees\\abc123\\shaggy-baboon')).toBeTruthy();
+    expect(screen.getByText(/最近活动/)).toBeTruthy();
+    // 没有存过分支的老会话才回退实时查询。
+    await waitFor(() => expect(screen.getByText('master')).toBeTruthy());
   });
 
-  it('hides the working directory chip for conversations without a project', () => {
+  it('prefers the stored session branch over a live Git lookup', async () => {
+    useSessionStore.setState({
+      sessions: [makeSession({ git_branch: 'feature/header-card' })],
+    });
+
+    render(<SessionHeader sessionId="session-1" />);
+
+    fireEvent.pointerEnter(screen.getByRole('button', { name: /的详细信息/ }));
+
+    await waitFor(() => expect(screen.getByText('feature/header-card')).toBeTruthy());
+    expect(mocks.getRepositoryState).not.toHaveBeenCalled();
+  });
+
+  it('hides the project location badge for conversations without a project', () => {
     useSessionStore.setState({ sessions: [makeSession({ project_id: null })] });
     useAgentStore.setState({
       sessionWorkingPaths: {
@@ -186,7 +216,7 @@ describe('SessionHeader', () => {
 
     render(<SessionHeader sessionId="session-1" />);
 
-    expect(screen.queryByText('shaggy-baboon')).toBeNull();
+    expect(screen.queryByRole('button', { name: /的详细信息/ })).toBeNull();
   });
 
   it('opens the remembered worktree path from the session menu', async () => {

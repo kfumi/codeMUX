@@ -17,6 +17,7 @@ import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuIte
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { TooltipHint } from '../ui/tooltip';
+import { ProjectLocationBadge } from './ProjectLocationBadge';
 
 interface SessionHeaderProps {
   sessionId: string;
@@ -50,6 +51,8 @@ export function SessionHeader({ sessionId }: SessionHeaderProps) {
       rememberedPath: rememberedWorkingPath,
     })
     : null;
+  // 位置入口优先用会话实际工作目录（worktree 会话即 worktree），否则退回项目主根。
+  const locationPath = workingPath ?? primaryProjectRoot;
 
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameValue, setRenameValue] = useState('');
@@ -127,6 +130,16 @@ export function SessionHeader({ sessionId }: SessionHeaderProps) {
 
   return (
     <>
+      {/* 文件夹图标在标题左侧，只作为位置入口；详细信息收进悬停卡片，
+          避免长路径把标题挤掉。 */}
+      {session?.project_id && locationPath ? (
+        <ProjectLocationBadge
+          projectName={projectRootName(locationPath)}
+          path={locationPath}
+          updatedAt={session.updated_at}
+          storedBranch={session.git_branch}
+        />
+      ) : null}
       <span className="min-w-0 truncate text-ui-title font-semibold text-foreground/88" data-app-drag-region>
         {session?.title || '新对话'}
       </span>
@@ -142,23 +155,6 @@ export function SessionHeader({ sessionId }: SessionHeaderProps) {
           </span>
         </TooltipHint>
       )}
-      {session?.project_id ? (
-        workingPath ? (
-          <div className="hidden shrink-0 items-center gap-1.5 rounded-md border border-border/42 bg-[hsl(var(--surface-2))]/88 px-2 py-1 text-ui-meta text-foreground shadow-[inset_0_1px_0_hsl(var(--foreground)/0.03)] dark:border-[hsl(var(--surface-edge))]/72 dark:bg-[hsl(var(--surface-3))]/74 dark:text-foreground dark:shadow-[inset_0_1px_0_hsl(var(--foreground)/0.045),0_8px_20px_-18px_hsl(var(--surface-shadow-strong)/0.9)] min-[640px]:flex">
-            <FolderOpen className="h-3 w-3 shrink-0 text-foreground dark:text-[hsl(var(--sidebar-accent))]" />
-            <TooltipHint content={workingPath}>
-              <span>{projectRootName(workingPath)}</span>
-            </TooltipHint>
-          </div>
-        ) : primaryProjectRoot ? (
-          <div className="hidden shrink-0 items-center gap-1.5 rounded-md border border-border/42 bg-[hsl(var(--surface-2))]/88 px-2 py-1 text-ui-meta text-foreground shadow-[inset_0_1px_0_hsl(var(--foreground)/0.03)] dark:border-[hsl(var(--surface-edge))]/72 dark:bg-[hsl(var(--surface-3))]/74 dark:text-foreground dark:shadow-[inset_0_1px_0_hsl(var(--foreground)/0.045),0_8px_20px_-18px_hsl(var(--surface-shadow-strong)/0.9)] min-[640px]:flex">
-            <FolderOpen className="h-3 w-3 shrink-0 text-foreground dark:text-[hsl(var(--sidebar-accent))]" />
-            <TooltipHint content={primaryProjectRoot}>
-              <span>{projectRootName(primaryProjectRoot)}</span>
-            </TooltipHint>
-          </div>
-        ) : null
-      ) : null}
       <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
           <button

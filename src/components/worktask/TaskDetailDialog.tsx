@@ -11,7 +11,7 @@ import { daemonFacade } from '../../lib/facades/daemon-facade';
 import type { WorkTask, WorkTaskEvent } from '../../types/workTask';
 import { StatusChip } from './StatusChip';
 import { TaskActions } from './TaskActions';
-import { formatRelativeTime } from './relativeTime';
+import { formatRelativeTime } from '../../lib/relativeTime';
 
 interface TaskDetailDialogProps {
   task: WorkTask | null;
