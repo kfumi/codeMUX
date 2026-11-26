@@ -131,11 +131,11 @@ export function UpdateEntry() {
               isNarrow
                 // 窄屏页脚行:压在侧栏面上,悬停档取侧栏那一档。
                 ? cn(
-                    'flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-ui-meta transition-colors duration-fast hover:bg-[hsl(var(--sidebar-muted))]/82 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--sidebar-bg))]',
+                    'flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-ui-meta transition-colors duration-fast hover:bg-[hsl(var(--sidebar-muted))]/82 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--sidebar-bg))]',
                     toneTextClass,
                   )
                 // 桌面图标轨格:透明热区,视觉是里面那枚强调色圆(不铺方形悬停底)。
-                : 'group relative flex h-10 w-10 shrink-0 items-center justify-center rounded-md transition-colors duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--chrome-bg))]',
+                : 'group relative flex h-10 w-10 shrink-0 items-center justify-center rounded-md transition-colors duration-fast focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--chrome-bg))]',
               'disabled:pointer-events-none disabled:opacity-60',
             )}
           >

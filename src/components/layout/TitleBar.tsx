@@ -197,7 +197,7 @@ export function TitleBar({
                     aria-keyshortcuts={terminalDockAria ?? undefined}
                     onClick={() => toggleTerminalDock(projectOpenPath)}
                     className={cn(
-                      'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-foreground transition-colors duration-fast hover:bg-foreground/8 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-35',
+                      'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-foreground transition-colors duration-fast hover:bg-foreground/8 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-35',
                       // 选中态沿用 NavRail 的口径：只提亮按钮底，图标保持前景色。
                       terminalDockOpen && 'bg-[hsl(var(--chrome-bg-hover))]',
                     )}
@@ -223,7 +223,7 @@ export function TitleBar({
                     aria-keyshortcuts={sidePanelAria ?? undefined}
                     onClick={sidePanelOpen ? closeSidePanel : openSidePanel}
                     className={cn(
-                      'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-foreground transition-colors duration-fast hover:bg-foreground/8 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-35',
+                      'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-foreground transition-colors duration-fast hover:bg-foreground/8 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-35',
                     )}
                   >
                     <RoundedPanelIcon side="right" expanded={sidePanelOpen} className="h-4 w-4" />

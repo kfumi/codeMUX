@@ -76,7 +76,7 @@ function NumberField({
         className={cn(
           'h-8 w-16 rounded-md border border-border bg-[hsl(var(--surface-2))] px-2 text-right',
           'text-ui-body tabular-nums text-foreground transition-colors duration-fast ease-motion-out',
-          'hover:bg-[hsl(var(--surface-3))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60',
+          'hover:bg-[hsl(var(--surface-3))] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40',
           '[&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none',
         )}
         style={{ MozAppearance: 'textfield' }}
@@ -130,8 +130,8 @@ function ContrastControl({ value, onChange }: { value: number; onChange: (value:
           '[&::-moz-range-thumb]:bg-foreground [&::-moz-range-thumb]:shadow-elevation-subtle',
           // 焦点环画在把手上:轨道只有 2px,套在它身上的环等于看不见。
           'focus-visible:outline-none',
-          'focus-visible:[&::-webkit-slider-thumb]:ring-2 focus-visible:[&::-webkit-slider-thumb]:ring-ring/60',
-          'focus-visible:[&::-moz-range-thumb]:ring-2 focus-visible:[&::-moz-range-thumb]:ring-ring/60',
+          'focus-visible:[&::-webkit-slider-thumb]:ring-1 focus-visible:[&::-webkit-slider-thumb]:ring-ring/40',
+          'focus-visible:[&::-moz-range-thumb]:ring-1 focus-visible:[&::-moz-range-thumb]:ring-ring/40',
         )}
       />
       <output className="w-9 text-end text-sm tabular-nums text-foreground" aria-live="polite">

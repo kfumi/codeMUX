@@ -26,7 +26,7 @@ export function ImageAttachmentPreview({
           type="button"
           onClick={() => setOpen(true)}
           className={cn(
-            'group/image relative block overflow-hidden rounded-lg border border-border/60 bg-[hsl(var(--surface-2))] shadow-elevation-subtle transition-all hover:-translate-y-0.5 hover:border-border hover:shadow-elevation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/55',
+            'group/image relative block overflow-hidden rounded-lg border border-border/60 bg-[hsl(var(--surface-2))] shadow-elevation-subtle transition-all hover:-translate-y-0.5 hover:border-border hover:shadow-elevation focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40',
             thumbnailClassName,
           )}
           aria-label={`预览图片 ${alt}`}

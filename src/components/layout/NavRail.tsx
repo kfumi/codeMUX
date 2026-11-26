@@ -118,9 +118,8 @@ export function NavRail({ activeTarget, onSelect, accessory }: NavRailProps) {
           aria-keyshortcuts={hint ?? undefined}
           className={cn(
             'relative flex h-10 w-10 items-center justify-center rounded-md transition-colors duration-fast',
-            // 焦点环用不透明主色 + 外偏移：`ring-ring/45` 压在近白表面上只有
-            // 约 2:1，达不到 WCAG 2.2 SC 2.4.11 对焦点指示的 3:1。
-            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--chrome-bg))]',
+            // 焦点环统一成 1px、40% 的细环 + 外偏移，跟全局焦点档一致。
+            'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--chrome-bg))]',
             // 与 Codex 一致：选中项只轻提亮按钮底，重点靠图标自身转为实心。
             active
               ? 'bg-[hsl(var(--chrome-bg-hover))] text-[hsl(var(--foreground))]'

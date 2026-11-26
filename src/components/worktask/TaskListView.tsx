@@ -53,7 +53,7 @@ export function TaskListView({
               onOpen(task);
             }
           }}
-          className="flex items-center gap-3 rounded-lg border border-border/50 bg-card px-3 py-2 text-left transition-colors hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+          className="flex items-center gap-3 rounded-lg border border-border/50 bg-card px-3 py-2 text-left transition-colors hover:border-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40"
         >
           <StatusChip status={task.status} />
           <span className="min-w-0 flex-1 truncate text-ui-body font-medium text-foreground">

@@ -431,6 +431,30 @@
     cursor: pointer;
   }
 
+  /*
+   * 键盘焦点统一走一条很淡的细环。
+   *
+   * 浏览器的默认焦点环跟随系统强调色（Windows 上常见是橙色 2px + 2px 偏移），
+   * 会从没有写 focus 样式的控件里漏出来，和主题强调色打架。这里用作者样式接管：
+   * 1px、40% 透明度的 `--ring`，与各组件的 `focus-visible:ring-1 ring-ring/40`
+   * 同一档；写了 `outline-none` 的控件（输入框、按钮等）仍由各自的 ring 表达。
+   *
+   * 菜单/选项行不画环 —— 它们的键盘光标已经由 `.option-row-hover:focus` 的底色
+   * 表达（见下方 components 层），再叠一圈就是重复提示。
+   */
+  :focus-visible {
+    outline: 1px solid hsl(var(--ring) / 0.4);
+    outline-offset: 2px;
+  }
+
+  .option-row:focus-visible,
+  [role="menuitem"]:focus-visible,
+  [role="menuitemradio"]:focus-visible,
+  [role="menuitemcheckbox"]:focus-visible,
+  [role="option"]:focus-visible {
+    outline: none;
+  }
+
   html {
     font-size: 16px;
     font-family: var(--font-ui);

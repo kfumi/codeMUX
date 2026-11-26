@@ -57,7 +57,7 @@ export function NarrowNavSwitcher({ activeTarget, onSelect }: NarrowNavSwitcherP
               // 这一行压在**侧栏面**上，选中/悬停档因此取侧栏那一档（`--sidebar-muted`），
               // 与侧栏其余行一致；图标轨那一档（`--chrome-bg-hover`）是窗口面的悬停色，
               // 压在侧栏上只差几级，等于没按。
-              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--sidebar-bg))]',
+              'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--sidebar-bg))]',
               active
                 ? 'bg-[hsl(var(--sidebar-muted))] text-foreground'
                 : 'text-muted-foreground hover:bg-[hsl(var(--sidebar-muted))]/60 hover:text-foreground',

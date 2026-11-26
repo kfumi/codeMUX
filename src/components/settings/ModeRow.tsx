@@ -174,7 +174,7 @@ function ModeThumb({
           onChange={onSelect}
           className="peer sr-only"
         />
-        <span className="relative isolate block aspect-4/3 w-full overflow-hidden rounded-md peer-focus-visible:ring-2 peer-focus-visible:ring-ring/60">
+        <span className="relative isolate block aspect-4/3 w-full overflow-hidden rounded-md peer-focus-visible:ring-1 peer-focus-visible:ring-ring/40">
           {children}
           <span
             aria-hidden

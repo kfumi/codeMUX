@@ -605,7 +605,7 @@ export function GitEnvironmentPopover({ projectPath, todos = [] }: { projectPath
       aria-pressed={isOverlay ? isPopoverOpen : isPinned}
       onClick={toggle}
       className={cn(
-        'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-foreground transition-colors duration-fast hover:bg-foreground/8 hover:text-foreground data-[state=open]:bg-foreground/8 data-[state=open]:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/45',
+        'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-foreground transition-colors duration-fast hover:bg-foreground/8 hover:text-foreground data-[state=open]:bg-foreground/8 data-[state=open]:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40',
         !isOverlay && isPinned && 'bg-foreground/8',
       )}
     >

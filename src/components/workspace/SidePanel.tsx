@@ -356,7 +356,7 @@ export function SidePanel({ projectPath, scopeId, isVisible = true, contentSlotR
                   data-testid="side-panel-expand-toggle"
                   aria-label={isExpanded ? '恢复面宽' : '展开预览'}
                   onClick={toggleExpanded}
-                  className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-foreground/8 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-foreground/8 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40"
                 >
                   {isExpanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
                 </button>

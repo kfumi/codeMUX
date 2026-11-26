@@ -231,7 +231,7 @@ export function MainLayout({
         aria-label={sidebarVisible ? '收起侧栏' : '展开侧栏'}
         aria-keyshortcuts={sidebarToggleAria ?? undefined}
         className={cn(
-          'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-foreground transition-colors duration-fast hover:bg-foreground/8 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/45',
+          'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-foreground transition-colors duration-fast hover:bg-foreground/8 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40',
         )}
       >
         <RoundedPanelIcon side="left" expanded={sidebarVisible} className="h-4 w-4" />
@@ -251,7 +251,7 @@ export function MainLayout({
               aria-keyshortcuts={backAria ?? undefined}
               disabled={!titleBarNavigation.canGoBack}
               onClick={titleBarNavigation.onBack}
-              className="flex h-7 w-7 items-center justify-center rounded-md text-foreground transition-colors duration-fast hover:bg-foreground/8 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:text-foreground/35 disabled:hover:bg-transparent"
+              className="flex h-7 w-7 items-center justify-center rounded-md text-foreground transition-colors duration-fast hover:bg-foreground/8 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:text-foreground/35 disabled:hover:bg-transparent"
             >
               <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.8} />
             </button>
@@ -263,7 +263,7 @@ export function MainLayout({
               aria-keyshortcuts={forwardAria ?? undefined}
               disabled={!titleBarNavigation.canGoForward}
               onClick={titleBarNavigation.onForward}
-              className="flex h-7 w-7 items-center justify-center rounded-md text-foreground transition-colors duration-fast hover:bg-foreground/8 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:text-foreground/35 disabled:hover:bg-transparent"
+              className="flex h-7 w-7 items-center justify-center rounded-md text-foreground transition-colors duration-fast hover:bg-foreground/8 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:text-foreground/35 disabled:hover:bg-transparent"
             >
               <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.8} />
             </button>

@@ -503,7 +503,7 @@ export function ComputerUseSettings() {
                   rows={4}
                   placeholder="每行一个应用名"
                   onChange={(event) => setAllowlistDraft(event.target.value)}
-                  className="w-full rounded-md border border-input bg-transparent px-2.5 py-1.5 font-mono text-code text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/60"
+                  className="w-full rounded-md border border-input bg-transparent px-2.5 py-1.5 font-mono text-code text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/40"
                 />
                 {allowlistDirty ? (
                   <div className="flex items-center gap-2">

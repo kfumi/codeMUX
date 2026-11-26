@@ -113,7 +113,7 @@ export function GitPullRequestPopover({
           value={title}
           onChange={(event) => setTitle(event.target.value)}
           placeholder="PR 标题"
-          className="mt-2 w-full rounded-lg border border-input bg-background px-3 py-2 text-sm leading-5 text-foreground shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          className="mt-2 w-full rounded-lg border border-input bg-background px-3 py-2 text-sm leading-5 text-foreground shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40"
         />
         <textarea
           ref={textareaRef}
@@ -123,7 +123,7 @@ export function GitPullRequestPopover({
           onChange={(event) => setBody(event.target.value)}
           placeholder="PR 描述（Markdown）"
           rows={5}
-          className="mt-2 max-h-70 min-h-32 w-full resize-none overflow-y-auto rounded-lg border border-input bg-background px-3 py-2 text-sm leading-5 text-foreground shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          className="mt-2 max-h-70 min-h-32 w-full resize-none overflow-y-auto rounded-lg border border-input bg-background px-3 py-2 text-sm leading-5 text-foreground shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40"
         />
         <div className="mt-3 flex items-center gap-2">
           <Button

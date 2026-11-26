@@ -44,7 +44,7 @@ export function ProxyRailStatus() {
         className={cn(
           'flex h-10 w-10 shrink-0 items-center justify-center rounded-md outline-none',
           proxyRunning ? 'text-[hsl(var(--success-vivid))]' : 'text-muted-foreground',
-          'focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--chrome-bg))]',
+          'focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--chrome-bg))]',
         )}
       >
         <Radio className="h-[18px] w-[18px]" strokeWidth={1.75} />

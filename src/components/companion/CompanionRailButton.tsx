@@ -58,7 +58,7 @@ export function CompanionRailButton() {
           aria-label="移动伴侣"
           className={cn(
             'flex h-10 w-10 shrink-0 items-center justify-center rounded-md transition-colors duration-fast',
-            'hover:bg-[hsl(var(--chrome-bg-hover))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+            'hover:bg-[hsl(var(--chrome-bg-hover))] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40',
             'focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--chrome-bg))]',
             iconClassForState(visualState),
           )}

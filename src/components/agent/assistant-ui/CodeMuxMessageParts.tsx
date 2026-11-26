@@ -1171,7 +1171,7 @@ function SessionSummaryCard({ event }: { event: Extract<AgentMessage, { kind: 's
   return (
     <div className="mt-3 overflow-hidden rounded-lg border border-border/60 bg-[hsl(var(--surface-2))]/88 shadow-elevation-subtle animate-in fade-in fill-mode-forwards duration-slow ease-motion-out">
       <button
-        className="group flex w-full items-center gap-3 bg-[hsl(var(--surface-2))]/72 px-3.5 py-2.5 text-left text-sm transition-[background-color,border-color] duration-normal hover:bg-[hsl(var(--surface-3))]/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--primary)/0.35)] focus-visible:ring-inset"
+        className="group flex w-full items-center gap-3 bg-[hsl(var(--surface-2))]/72 px-3.5 py-2.5 text-left text-sm transition-[background-color,border-color] duration-normal hover:bg-[hsl(var(--surface-3))]/55 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-inset"
         aria-expanded={expanded}
         onClick={() => setExpanded(!expanded)}
       >
@@ -1201,7 +1201,7 @@ function SessionSummaryCard({ event }: { event: Extract<AgentMessage, { kind: 's
               key={`${diff.file}-${i}`}
               role="button"
               tabIndex={0}
-              className="group/row flex cursor-pointer items-center gap-3 px-4 py-2.5 text-xs transition-colors duration-fast hover:bg-[hsl(var(--surface-2))]/72 focus-visible:bg-[hsl(var(--surface-2))]/72 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--primary)/0.3)] focus-visible:ring-inset"
+              className="group/row flex cursor-pointer items-center gap-3 px-4 py-2.5 text-xs transition-colors duration-fast hover:bg-[hsl(var(--surface-2))]/72 focus-visible:bg-[hsl(var(--surface-2))]/72 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-inset"
               onClick={() => handleFileClick(diff)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {

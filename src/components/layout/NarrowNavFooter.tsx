@@ -65,7 +65,7 @@ function CompanionRow() {
         type="button"
         onClick={handleOpen}
         aria-label="移动伴侣"
-        className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-ui-meta text-foreground transition-colors duration-fast hover:bg-[hsl(var(--sidebar-muted))]/82 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--sidebar-bg))]"
+        className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-ui-meta text-foreground transition-colors duration-fast hover:bg-[hsl(var(--sidebar-muted))]/82 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--sidebar-bg))]"
       >
         <Smartphone className={cn('h-4 w-4 shrink-0', companionIconColor(visualState))} strokeWidth={1.75} />
         <span className="flex-1 text-left">移动伴侣</span>
@@ -115,7 +115,7 @@ export function NarrowNavFooter({ activeTarget, onSelect, accessory }: NarrowNav
         onClick={() => onSelect('settings')}
         aria-label="设置"
         className={cn(
-          'flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-ui-meta transition-colors duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--sidebar-bg))]',
+          'flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-ui-meta transition-colors duration-fast focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--sidebar-bg))]',
           settingsActive
             ? 'bg-[hsl(var(--sidebar-muted))] text-foreground'
             : 'text-foreground hover:bg-[hsl(var(--sidebar-muted))]/82',

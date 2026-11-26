@@ -1747,7 +1747,7 @@ function MessageNav({
             aria-label={`展开更早的历史（还有 ${earlierHistoryTurns} 轮）`}
             title={`更早的历史（还有 ${earlierHistoryTurns} 轮）`}
             onClick={onGrowEarlier}
-            className="pointer-events-auto absolute left-0 top-3 flex h-5 w-12 items-center justify-start rounded-md border-0 bg-transparent p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+            className="pointer-events-auto absolute left-0 top-3 flex h-5 w-12 items-center justify-start rounded-md border-0 bg-transparent p-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
           >
             <span className="block h-px w-full border-t border-dashed border-muted-foreground/60" />
           </button>
@@ -1767,7 +1767,7 @@ function MessageNav({
               onMouseLeave={() => setPreviewEventIndex(null)}
               onClick={() => scrollToMessage(item.eventIndex)}
               className={cn(
-                'flex h-4 w-12 items-center justify-start rounded-md border-0 bg-transparent p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 focus-visible:ring-offset-2 focus-visible:ring-offset-background',
+                'flex h-4 w-12 items-center justify-start rounded-md border-0 bg-transparent p-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-background',
               )}
             >
               <span

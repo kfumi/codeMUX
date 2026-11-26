@@ -180,7 +180,7 @@ export function DraftWorkspaceToolbar({ className }: DraftWorkspaceToolbarProps)
   // 三个 chip（项目 / 工作树 / 分支）共用这一整条，不再各带一个边框。
   // 悬停用 ink 的 alpha（`bg-foreground/8`）而不是 `--surface-3`：这条自带凹面底，
   // 而 `--surface-3` 与凹面同档（浅色 240 vs 242），悬停会看不出来。
-  const chipClass = 'inline-flex h-7 max-w-44 items-center gap-1.5 rounded-md px-2 text-sm text-foreground transition-colors duration-fast hover:bg-foreground/8 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/45';
+  const chipClass = 'inline-flex h-7 max-w-44 items-center gap-1.5 rounded-md px-2 text-sm text-foreground transition-colors duration-fast hover:bg-foreground/8 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40';
 
   const isLocalSelected = draftWorkspace.kind === 'local';
   const isWorktreeSelected = draftWorkspace.kind === 'worktree';

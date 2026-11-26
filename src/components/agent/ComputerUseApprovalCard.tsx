@@ -63,7 +63,7 @@ export function ComputerUseApprovalCard({ request, onResponse }: ComputerUseAppr
             onClick={() => void respond(option.choice)}
             className={cn(
               'flex w-full items-baseline gap-2 px-3 py-2 text-left transition-colors duration-fast ease-motion-out',
-              'hover:bg-secondary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary',
+              'hover:bg-secondary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40',
               option.choice === 'reject' ? 'text-muted-foreground' : 'text-foreground',
               submitting && 'cursor-wait opacity-70',
             )}

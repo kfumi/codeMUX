@@ -92,7 +92,7 @@ export function GitActionPopover({
               placeholder="提交信息，留空将自动生成"
               disabled={busy}
               rows={2}
-              className="max-h-36 min-h-18 w-full resize-none overflow-y-auto rounded-lg border border-input bg-background px-3 py-2 text-sm leading-5 text-foreground shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+              className="max-h-36 min-h-18 w-full resize-none overflow-y-auto rounded-lg border border-input bg-background px-3 py-2 text-sm leading-5 text-foreground shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50"
             />
             <label className="mt-2 flex cursor-pointer items-center gap-2 rounded-md px-1 py-1.5 text-sm text-foreground/82">
               <input

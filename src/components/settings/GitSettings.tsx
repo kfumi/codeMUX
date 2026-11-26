@@ -24,7 +24,7 @@ import {
 import { SettingsCard, SettingsRow, SettingsSection } from './SettingsRow';
 
 const textareaClass =
-  'flex min-h-[110px] w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring/60';
+  'flex min-h-[110px] w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring/40';
 
 /** 生成模型 + 提交说明 + 拉取请求指令。 */
 export function GitSettings() {
@@ -154,7 +154,7 @@ export function GitSettings() {
                     value={giteeToken}
                     onChange={(event) => setGiteeToken(event.target.value)}
                     placeholder={giteeConfigured ? '已配置，输入新 Token 可替换' : '输入 Gitee Token'}
-                    className="h-8 min-w-0 flex-1 rounded-md border border-input bg-transparent px-2.5 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring/60"
+                    className="h-8 min-w-0 flex-1 rounded-md border border-input bg-transparent px-2.5 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring/40"
                   />
                   <Button
                     type="button"

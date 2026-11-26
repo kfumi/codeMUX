@@ -198,7 +198,7 @@ export function SettingsSidebar({ activeTab, onTabChange, onBack }: SettingsSide
             placeholder="搜索"
             aria-label="搜索设置"
             // Codex 的搜索框:药丸形、无描边、墨色 6% 的底色。
-            className="h-9 w-full rounded-full bg-[hsl(var(--foreground)/0.06)] pl-9 pr-9 text-ui-compact text-foreground outline-none transition-colors duration-fast placeholder:text-foreground-tertiary hover:bg-[hsl(var(--foreground)/0.08)] focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-search-cancel-button]:appearance-none"
+            className="h-9 w-full rounded-full bg-[hsl(var(--foreground)/0.06)] pl-9 pr-9 text-ui-compact text-foreground outline-none transition-colors duration-fast placeholder:text-foreground-tertiary hover:bg-[hsl(var(--foreground)/0.08)] focus-visible:ring-1 focus-visible:ring-ring/40 [&::-webkit-search-cancel-button]:appearance-none"
           />
           {query ? (
             <button

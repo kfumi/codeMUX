@@ -278,9 +278,9 @@ export const modelSelectorTriggerVariants = cva(
         // 在深色下比 composer 的表面还暗，悬停看着像按下去；而且它绕过了主题 token，
         // 用户换强调色/对比度时这一档不跟着动。
         outline:
-          "border-input hover:bg-foreground/8 hover:text-foreground border bg-transparent focus-visible:ring-ring/50 focus-visible:ring-2",
+          "border-input hover:bg-foreground/8 hover:text-foreground border bg-transparent focus-visible:ring-ring/40 focus-visible:ring-1",
         ghost: "hover:bg-foreground/8 hover:text-foreground focus-visible:ring-0",
-        muted: "bg-secondary text-secondary-foreground hover:bg-secondary/80 focus-visible:ring-ring/50 focus-visible:ring-2",
+        muted: "bg-secondary text-secondary-foreground hover:bg-secondary/80 focus-visible:ring-ring/40 focus-visible:ring-1",
       },
       size: {
         default: "h-9 px-3 py-2",
