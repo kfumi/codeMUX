@@ -284,7 +284,7 @@ describe('MainLayout', () => {
     expect(sidebar?.className).toContain('border-[hsl(var(--layout-divider))]');
   });
 
-  it('四道平面各就各位：窗框(窗口面) 最深 < 侧栏 < 右侧面板 < 抬高档', () => {
+  it('三道平面各就各位：窗框(窗口面) 最深 < 侧栏 ≈ 内容面 < 抬高档', () => {
     render(
       <MainLayout sidebar={<div>sidebar</div>}>
         <div>content</div>
@@ -296,16 +296,16 @@ describe('MainLayout', () => {
     // 内容面外面那层「空气」：圆角缺口与四边留白露出来的就是它。
     const gutter = section?.parentElement;
 
-    // 窗框最深，侧栏与内容面各取**自己的** token（不再共用 `--background`）——
-    // 四道平面的具体差值由 colorDerivation.test.ts 的灰度断言守住，这里只钉住
-    // 「谁用哪个 token」，避免有人图省事把侧栏改回 `--background` 让两块重新塌成一块。
-    // 内容面仍取表面种子；抬高的 `--surface-1` 留给 composer 这类真正浮起的控件。
+    // 窗框最深，侧栏与内容面同属「面板」那一档。侧栏仍然走自己的 `--sidebar-bg`
+    // 而不是直接复用 `--background` —— 两个 token 当前取同一个值，但语义分开：
+    // 以后若要单独调侧栏，改派生即可，消费点不用动。
+    // 内容面取表面种子；抬高的 `--surface-1` 留给 composer 这类真正浮起的控件。
     expect(shell?.className).toContain('bg-[hsl(var(--chrome-bg))]');
     expect(gutter?.className).toContain('bg-[hsl(var(--chrome-bg))]');
     expect(section?.className).toContain('bg-[hsl(var(--background))]');
     expect(section?.className).not.toContain('bg-[hsl(var(--surface-1))]');
     expect(section?.className).not.toContain('bg-[hsl(var(--chrome-bg))]');
-    // 侧栏走自己的 `--sidebar-bg`，与内容面分开。
+    // 侧栏走自己的 `--sidebar-bg`。
     const sidebar = document.querySelector('aside');
     expect(sidebar?.className).toContain('bg-[hsl(var(--sidebar-bg))]');
     expect(sidebar?.className).not.toContain('bg-[hsl(var(--background))]');

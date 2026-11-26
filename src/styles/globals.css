@@ -298,20 +298,20 @@
      * 保住窄列的呼吸位。
      */
     --thread-inline-padding: clamp(1.25rem, 4%, 2.5rem);
-    --chrome-bg: 0 0% 89.41%;
-    --chrome-bg-hover: 0 0% 81.18%;
+    --chrome-bg: 0 0% 94.9%;
+    --chrome-bg-hover: 0 0% 86.27%;
     /* 输入区顶部上下文条的底（Codex 的 --color-background-composer-action-bar）。 */
-    --composer-action-bar-bg: 0 0% 89.41%;
-    --surface-canvas: 0 0% 96.47%;
-    --sidebar-bg: 0 0% 94.51%;
+    --composer-action-bar-bg: 0 0% 94.9%;
+    --surface-canvas: 0 0% 96.86%;
+    --sidebar-bg: 0 0% 98.82%;
     --sidebar-fg: 0 0% 5.1%;
-    --sidebar-fg-secondary: 0 0% 26.27%;
-    --sidebar-fg-tertiary: 0 0% 41.96%;
+    --sidebar-fg-secondary: 0 0% 27.06%;
+    --sidebar-fg-tertiary: 0 0% 43.92%;
     --sidebar-border: 0 0% 91.37%;
-    --sidebar-muted: 0 0% 90.59%;
+    --sidebar-muted: 0 0% 94.12%;
     --sidebar-accent: 216.83 92.2% 59.8%;
     --sidebar-glow: 216.83 92.2% 59.8%;
-    --settings-sidebar-bg: 0 0% 94.51%;
+    --settings-sidebar-bg: 0 0% 98.82%;
     --shell-bg: 0 0% 98.82%;
     --surface-1: 0 0% 99.22%;
     --surface-2: 0 0% 98.82%;
@@ -365,22 +365,22 @@
     --input: 0 0% 20%;
     --ring: 217.24 41.63% 59.02%;
     --glow: 216.83 92.2% 59.8%;
-    --sidebar-bg: 0 0% 12.55%;
+    --sidebar-bg: 0 0% 6.67%;
     --sidebar-fg: 0 0% 92.94%;
-    --sidebar-fg-secondary: 0 0% 75.29%;
-    --sidebar-fg-tertiary: 0 0% 61.57%;
+    --sidebar-fg-secondary: 0 0% 74.12%;
+    --sidebar-fg-tertiary: 0 0% 59.22%;
     --sidebar-border: 0 0% 13.73%;
-    --sidebar-muted: 0 0% 16.08%;
+    --sidebar-muted: 0 0% 13.73%;
     --sidebar-accent: 217.04 92% 75.49%;
     --sidebar-glow: 216.83 92.2% 59.8%;
-    --settings-sidebar-bg: 0 0% 12.55%;
+    --settings-sidebar-bg: 0 0% 6.67%;
     --shell-bg: 0 0% 6.67%;
-    --chrome-bg: 0 0% 4.71%;
-    --chrome-bg-hover: 0 0% 10.59%;
+    --chrome-bg: 0 0% 5.49%;
+    --chrome-bg-hover: 0 0% 11.37%;
     /* 深色下与窗口面不同档：取 `elevatedSecondaryOpaque`，夹在内容面（17）与
        输入框（17.65%）之间偏下，实测 Codex 是 33。 */
     --composer-action-bar-bg: 0 0% 12.55%;
-    --surface-canvas: 0 0% 10.98%;
+    --surface-canvas: 0 0% 6.67%;
     --surface-1: 0 0% 17.65%;
     --surface-2: 0 0% 12.55%;
     --surface-3: 0 0% 13.73%;
