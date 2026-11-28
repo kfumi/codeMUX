@@ -30,6 +30,12 @@ export type RewindMessageResult = AgentInputPayload & {
   filesChanged?: number;
 };
 
+/** Text + image attachments queued to restore into the composer after a rewind. */
+export interface ComposerRestorePayload {
+  text: string;
+  images: AgentInputAttachment[];
+}
+
 export interface UserAttachmentPreview {
   type: 'image';
   name: string;

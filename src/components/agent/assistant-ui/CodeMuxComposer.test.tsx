@@ -391,7 +391,7 @@ describe('CodeMuxComposer', () => {
 
     await act(async () => {
       useAgentStore.setState((state) => ({
-        pendingComposerRestore: { ...state.pendingComposerRestore, 'session-restore': '回退的文本' },
+        pendingComposerRestore: { ...state.pendingComposerRestore, 'session-restore': { text: '回退的文本', images: [] } },
       }));
     });
 
@@ -406,7 +406,7 @@ describe('CodeMuxComposer', () => {
 
     await act(async () => {
       useAgentStore.setState((state) => ({
-        pendingComposerRestore: { ...state.pendingComposerRestore, 'session-restore': '回退的文本' },
+        pendingComposerRestore: { ...state.pendingComposerRestore, 'session-restore': { text: '回退的文本', images: [] } },
       }));
     });
 
@@ -414,6 +414,42 @@ describe('CodeMuxComposer', () => {
 
     const sendButton = screen.getByRole('button', { name: '发送' }) as HTMLButtonElement;
     expect(sendButton.disabled).toBe(false);
+  });
+
+  it('restores rewound image attachments into an empty composer', async () => {
+    const fetchMock = vi.fn(async () => ({
+      blob: async () => new Blob(['fake-image-bytes'], { type: 'image/png' }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      render(<CodeMuxComposer sessionId="session-restore-image" />);
+
+      await act(async () => {
+        useAgentStore.setState((state) => ({
+          pendingComposerRestore: {
+            ...state.pendingComposerRestore,
+            'session-restore-image': {
+              text: '',
+              images: [{
+                type: 'image' as const,
+                name: 'screen.png',
+                mediaType: 'image/png',
+                dataUrl: 'data:image/png;base64,abc123',
+              }],
+            },
+          },
+        }));
+      });
+
+      await waitFor(() => expect(addAttachmentMock).toHaveBeenCalledTimes(1));
+      const restored = addAttachmentMock.mock.calls[0][0] as File;
+      expect(restored.name).toBe('screen.png');
+      expect(restored.type).toBe('image/png');
+      expect(fetchMock).toHaveBeenCalledWith('data:image/png;base64,abc123');
+      expect(useAgentStore.getState().pendingComposerRestore['session-restore-image']).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('fills the empty-input send button with the inverted ink pole, not a surface hole', () => {
@@ -435,7 +471,13 @@ describe('CodeMuxComposer', () => {
 
     await act(async () => {
       useAgentStore.setState((state) => ({
-        pendingComposerRestore: { ...state.pendingComposerRestore, 'session-keep': '回退的文本' },
+        pendingComposerRestore: {
+          ...state.pendingComposerRestore,
+          'session-keep': {
+            text: '回退的文本',
+            images: [{ type: 'image' as const, name: 'screen.png', mediaType: 'image/png', dataUrl: 'data:image/png;base64,abc123' }],
+          },
+        },
       }));
     });
 
@@ -443,6 +485,7 @@ describe('CodeMuxComposer', () => {
       expect(useAgentStore.getState().pendingComposerRestore['session-keep']).toBeUndefined(),
     );
     expect(editorSetTextMock).not.toHaveBeenCalled();
+    expect(addAttachmentMock).not.toHaveBeenCalled();
   });
 
   it('renders the add menu with file attachment for Claude Code', () => {

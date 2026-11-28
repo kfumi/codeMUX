@@ -92,6 +92,7 @@ import {
 import { isHiddenAssistantThreadUserEvent } from './assistantResultTargets';
 import { RunningElapsedTimer } from './RunningElapsed';
 import { ImageAttachmentPreview } from './ImageAttachmentPreview';
+import { getPayloadImageAttachments } from '../../../types/agentInput';
 import { CODEMUX_FORMATTER, DIRECTIVE_CHIP } from './CodeMuxComposer';
 
 type CodeMuxThreadProps = {
@@ -849,8 +850,11 @@ function CodeMuxUserMessage() {
         return;
       }
       showRewindResultToast(mode, result.filesChanged);
-      if (mode !== 'files' && result.text.trim().length > 0) {
-        requestComposerRestore(sessionId, result.text);
+      if (mode !== 'files') {
+        const images = getPayloadImageAttachments(result);
+        if (result.text.trim().length > 0 || images.length > 0) {
+          requestComposerRestore(sessionId, { text: result.text, images });
+        }
       }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '回退失败，请重试');
@@ -1006,7 +1010,7 @@ const UserMessage = memo(function UserMessage({
     >
       <div data-user-message-column="true" className="flex w-fit max-w-10/12 min-w-0 flex-col items-end">
         {imageAttachments.length > 0 ? (
-          <div className={cn('mb-2 flex max-w-[18.5rem] flex-row-reverse flex-wrap gap-2', text.length === 0 && 'mb-0')}>
+          <div className={cn('mb-2 flex max-w-[18.5rem] flex-wrap gap-2', text.length === 0 && 'mb-0')}>
             {imageAttachments.map((attachment) => (
               <ImageAttachmentPreview
                 key={attachment.id}

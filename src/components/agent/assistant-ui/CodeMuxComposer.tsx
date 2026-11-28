@@ -399,21 +399,11 @@ tokenUsage,
   const handleEditQueuedQuery = useCallback(async (query: QueuedAgentQuery) => {
     removeQueuedQuery(sessionId, query.id);
     editorRef.current?.setText(query.displayContent ?? query.prompt);
-    for (const image of query.inputPayload?.images ?? []) {
-      try {
-        const response = await fetch(image.dataUrl);
-        const blob = await response.blob();
-        const file = new File([blob], image.name, {
-          type: image.mediaType || blob.type || 'image/png',
-        });
-        await aui.composer().addAttachment(file);
-      } catch (error) {
-        logger.warn('Failed to restore queued image attachment while editing', {
-          sessionId,
-          fileName: image.name,
-        }, serializeError(error));
-      }
-    }
+    await restoreComposerImageAttachments(
+      (file) => aui.composer().addAttachment(file),
+      query.inputPayload?.images ?? [],
+      { sessionId, source: 'queued-edit' },
+    );
     editorRef.current?.focus();
   }, [aui, removeQueuedQuery, sessionId]);
 
@@ -453,7 +443,8 @@ tokenUsage,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Restore rewound user text after an arbitrary-message rewind (only-if-empty)
+  // Restore rewound user text + image attachments after an arbitrary-message
+  // rewind (all-or-nothing: only into an empty composer)
   const pendingComposerRestore = useAgentStore((s) => s.pendingComposerRestore[sessionId]);
   const clearComposerRestore = useAgentStore((s) => s.clearComposerRestore);
   const pendingComposerReferenceInsert = useAgentStore((s) => s.pendingComposerReferenceInsert[sessionId]);
@@ -464,11 +455,16 @@ tokenUsage,
     }
     const currentText = editorRef.current?.getText() ?? '';
     if (currentText.trim().length === 0) {
-      editorRef.current?.setText(pendingComposerRestore);
+      editorRef.current?.setText(pendingComposerRestore.text);
+      void restoreComposerImageAttachments(
+        (file) => aui.composer().addAttachment(file),
+        pendingComposerRestore.images,
+        { sessionId, source: 'rewind-restore' },
+      );
       editorRef.current?.focus();
     }
     clearComposerRestore(sessionId);
-  }, [pendingComposerRestore, sessionId, clearComposerRestore]);
+  }, [pendingComposerRestore, sessionId, clearComposerRestore, aui]);
 
   useEffect(() => {
     if (!pendingComposerReferenceInsert) {
@@ -1120,6 +1116,29 @@ type AddFilesOptions = {
   projectPath?: string | null;
   fileItems: FileEntry[];
 };
+
+/** 把存量 dataUrl 附件还原成 File 并重新挂到发送框；单张失败只记日志，不中断其余。 */
+async function restoreComposerImageAttachments(
+  addAttachment: (file: File) => Promise<unknown>,
+  images: ReadonlyArray<{ name: string; mediaType: string; dataUrl: string }>,
+  logContext: Record<string, unknown>,
+): Promise<void> {
+  for (const image of images) {
+    try {
+      const response = await fetch(image.dataUrl);
+      const blob = await response.blob();
+      const file = new File([blob], image.name, {
+        type: image.mediaType || blob.type || 'image/png',
+      });
+      await addAttachment(file);
+    } catch (error) {
+      logger.warn('Failed to restore image attachment into the composer', {
+        ...logContext,
+        fileName: image.name,
+      }, serializeError(error));
+    }
+  }
+}
 
 async function addFilesToComposer(files: File[], options: AddFilesOptions): Promise<void> {
   for (const file of files) {

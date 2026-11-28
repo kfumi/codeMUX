@@ -2451,14 +2451,17 @@ describe('CodeMuxAssistantRuntimeProvider', () => {
 
     await waitFor(() => {
       expect(rewindToMessage).toHaveBeenCalledWith('session-nav', expect.any(Number), 'conversation');
-      expect(requestComposerRestore).toHaveBeenCalledWith('session-nav', '补充测试覆盖');
+      expect(requestComposerRestore).toHaveBeenCalledWith('session-nav', { text: '补充测试覆盖', images: [] });
     });
     expect(screen.queryByRole('button', { name: '取消' })).toBeNull();
     expect(onSend).not.toHaveBeenCalled();
   });
 
   it('rewinds the latest user message text into the composer without inline edit', async () => {
-    const rewindToMessage = vi.fn().mockResolvedValue({ text: 'describe this image' });
+    const rewindToMessage = vi.fn().mockResolvedValue({
+      text: 'describe this image',
+      images: [{ name: 'screen.png', mediaType: 'image/png', dataUrl: 'data:image/png;base64,abc123' }],
+    });
     const requestComposerRestore = vi.fn();
     const onSend = vi.fn(async () => {});
     useAgentStore.setState((state) => ({
@@ -2503,7 +2506,10 @@ describe('CodeMuxAssistantRuntimeProvider', () => {
 
     await waitFor(() => {
       expect(rewindToMessage).toHaveBeenCalledWith('session-image-rewind', 0, 'conversation');
-      expect(requestComposerRestore).toHaveBeenCalledWith('session-image-rewind', 'describe this image');
+      expect(requestComposerRestore).toHaveBeenCalledWith('session-image-rewind', {
+        text: 'describe this image',
+        images: [{ type: 'image', name: 'screen.png', mediaType: 'image/png', dataUrl: 'data:image/png;base64,abc123' }],
+      });
     });
     expect(screen.queryByRole('button', { name: '取消' })).toBeNull();
     expect(onSend).not.toHaveBeenCalled();
@@ -2550,7 +2556,10 @@ describe('CodeMuxAssistantRuntimeProvider', () => {
 
     await waitFor(() => {
       expect(rewindToMessage).toHaveBeenCalledWith(longSessionId, latestUserIndex, 'conversation');
-      expect(requestComposerRestore).toHaveBeenCalledWith(longSessionId, `性能测试消息 ${latestUserIndex}`);
+      expect(requestComposerRestore).toHaveBeenCalledWith(longSessionId, {
+        text: `性能测试消息 ${latestUserIndex}`,
+        images: [],
+      });
     });
     expect(screen.queryByText('结果 119')).toBeNull();
     expect(onSend).not.toHaveBeenCalled();
@@ -2596,7 +2605,7 @@ describe('CodeMuxAssistantRuntimeProvider', () => {
 
     await waitFor(() => {
       expect(rewindToMessage).toHaveBeenCalledWith('session-rewind-history', 0, 'conversation');
-      expect(requestComposerRestore).toHaveBeenCalledWith('session-rewind-history', 'first instruction');
+      expect(requestComposerRestore).toHaveBeenCalledWith('session-rewind-history', { text: 'first instruction', images: [] });
     });
     expect(screen.queryByRole('button', { name: '取消' })).toBeNull();
     expect(onSend).not.toHaveBeenCalled();

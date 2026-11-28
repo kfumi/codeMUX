@@ -71,7 +71,7 @@ import type {
   ModeBlockedDiagnostic,
 } from '../types/agent';
 import type { AgentKind, ReasoningEffort } from '../types/session';
-import type { AgentInputPayload, RewindMessageResult, UserAttachmentPreview } from '../types/agentInput';
+import type { AgentInputPayload, ComposerRestorePayload, RewindMessageResult, UserAttachmentPreview } from '../types/agentInput';
 import type { QueuedAgentQuery } from '../types/agentQueue';
 import { markModelVisionUnsupported, resolveVisionCapability, findSessionModelMetadata, isImageRecognitionConfigured } from '../lib/modelVisionCapabilities';
 import { getPayloadAttachments, getPayloadImageAttachments, payloadHasAttachments } from '../types/agentInput';
@@ -173,8 +173,8 @@ interface AgentState {
   acknowledgedFiles: Record<string, Set<string>>;
   /** Draft text for each session's composer input (preserved across session switches) */
   composerDrafts: Record<string, string>;
-  /** Composer text queued for restoration after a rewind, keyed by session */
-  pendingComposerRestore: Record<string, string>;
+  /** Composer text + image attachments queued for restoration after a rewind, keyed by session */
+  pendingComposerRestore: Record<string, ComposerRestorePayload>;
   /** File/directory reference queued to append to the composer, keyed by session */
   pendingComposerReferenceInsert: Record<string, { reference: string; isDirectory: boolean }>;
   /** Sessions whose history load IPC has completed at least once */
@@ -247,9 +247,9 @@ interface AgentState {
   rewindLastTurn: (sessionId: string) => Promise<RewindMessageResult | null>;
   /** Rewind to an arbitrary historical user message by its event index and prepare its payload for composer editing */
   rewindToMessage: (sessionId: string, userEventIndex: number, mode?: RewindMode) => Promise<RewindMessageResult | null>;
-  /** Queue composer text to be restored for a session (applied only when the composer is empty) */
-  requestComposerRestore: (sessionId: string, text: string) => void;
-  /** Consume and clear any pending composer restore text for a session */
+  /** Queue composer text + image attachments to be restored for a session (applied only when the composer is empty) */
+  requestComposerRestore: (sessionId: string, payload: ComposerRestorePayload) => void;
+  /** Consume and clear any pending composer restore payload for a session */
   clearComposerRestore: (sessionId: string) => void;
   /** Queue a file/directory reference to append to the composer for a session */
   requestComposerReferenceInsert: (sessionId: string, reference: string, isDirectory?: boolean) => void;
@@ -3891,8 +3891,8 @@ function createSessionEventHandler(
     return rewindResult;
   },
 
-  requestComposerRestore: (sessionId: string, text: string) => {
-    set((state) => ({ pendingComposerRestore: { ...state.pendingComposerRestore, [sessionId]: text } }));
+  requestComposerRestore: (sessionId: string, payload: ComposerRestorePayload) => {
+    set((state) => ({ pendingComposerRestore: { ...state.pendingComposerRestore, [sessionId]: payload } }));
   },
 
   clearComposerRestore: (sessionId: string) => {
