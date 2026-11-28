@@ -73,6 +73,16 @@ export interface SemanticSeeds {
   successVivid: string;
   warningVivid: string;
   destructiveVivid: string;
+  /**
+   * 思考强度滑块的固定参考色（`--effort-green` / `--effort-max-accent`）。
+   *
+   * 滑块对齐 ZCode 的渐变观感：填充绿浅色 green-600 `#16a34a`、深色 green-500
+   * `#22c55e`，最高档渐变右端固定 blue-500 `#3b82f6`。刻意**不**借用
+   * `successVivid` / `primary`：那两个会跟着语义色调整与用户强调色漂移，
+   * 而参考实现的滑块色是写死的（2026-11-28 对齐时逐位核对）。
+   */
+  effortGreen: string;
+  effortMaxAccent: string;
 }
 
 export const CODEX_LIGHT_SEEDS: ThemeSeeds = {
@@ -110,6 +120,8 @@ export const SEMANTIC_SEEDS: { light: SemanticSeeds; dark: SemanticSeeds } = {
     successVivid: '#40c977',
     warningVivid: '#e0a32e',
     destructiveVivid: '#dc2626',
+    effortGreen: '#16a34a',
+    effortMaxAccent: '#3b82f6',
   },
   dark: {
     success: '#40c977',
@@ -121,6 +133,8 @@ export const SEMANTIC_SEEDS: { light: SemanticSeeds; dark: SemanticSeeds } = {
     successVivid: '#40c977',
     warningVivid: '#e0a32e',
     destructiveVivid: '#fa423e',
+    effortGreen: '#22c55e',
+    effortMaxAccent: '#3b82f6',
   },
 };
 
@@ -552,6 +566,9 @@ export function deriveThemeTokens(seeds: ThemeSeeds, isDark: boolean): Record<st
   // diff 色是「这一行代码是新增/删除」。分开才能让用户只改 diff 的观感。
   set('--diff-added', hexToRgb(semantic.diffAdded));
   set('--diff-removed', hexToRgb(semantic.diffRemoved));
+  // 思考强度滑块的固定参考色，取值见 `SemanticSeeds.effortGreen`。
+  set('--effort-green', hexToRgb(semantic.effortGreen));
+  set('--effort-max-accent', hexToRgb(semantic.effortMaxAccent));
   // 表单轮廓在深色下要走 borderHeavy：`border` 与弹窗/悬停面（surface-3）
   // 是同一个公式算出来的同一个值，字段放在弹窗里描边会整条消失。
   set('--input', hexToRgb(isDark ? palette.borderHeavy : palette.border));

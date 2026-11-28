@@ -282,6 +282,8 @@
     --success-vivid: 144.09 55.92% 51.96%;
     --warning-vivid: 39.44 74.17% 52.94%;
     --destructive-vivid: 0 72.22% 50.59%;
+    --effort-green: 142.13 76.22% 36.27%;
+    --effort-max-accent: 217.22 91.22% 59.8%;
     --border: 0 0% 91.37%;
     --border-light: 0 0% 94.12%;
     --input: 0 0% 91.37%;
@@ -360,6 +362,8 @@
     --success-vivid: 144.09 55.92% 51.96%;
     --warning-vivid: 39.44 74.17% 52.94%;
     --destructive-vivid: 1.28 94.95% 61.18%;
+    --effort-green: 142.09 70.56% 45.29%;
+    --effort-max-accent: 217.22 91.22% 59.8%;
     --border: 0 0% 13.73%;
     --border-light: 0 0% 10.2%;
     --input: 0 0% 20%;
@@ -716,10 +720,11 @@ html.cmx-panel-resizing webview {
    几何尺寸全部由下面的变量派生，是唯一事实来源；组件里只保留定位模式、圆角
    与颜色这类非几何的 utility，避免「一半 Tailwind 一半 CSS」的漂移。
 
-   填充色用 `--success-vivid` 而不是 `--success`：后者的浅色种子是 #0f7a3d
-   （L 26.86%）的深林绿，比参考实现明显暗一档；`--success-vivid` 是「语义色的
-   图形档」（图标/圆点/进度条），浅色下正是参考实现的绿，深色下与 `--success`
-   同值 —— 所以只有浅色主题会变。
+   填充绿与最高档渐变右端走**专用固定种子** `--effort-green` / `--effort-max-accent`
+   （ZCode 逐位对齐：绿浅 #16a34a / 深 #22c55e，蓝 #3b82f6），不借用
+   `--success-vivid` / `--primary` —— 那两个会跟着语义色调整与用户强调色漂移，
+   而参考实现的滑块色是写死的。取值见 `colorDerivation.ts` 的
+   `SemanticSeeds.effortGreen`。
 
    圆点一律**固定白**（手柄 / 已填充档位 / 气泡），不跟随主题：`--foreground`
    浅色近黑、深色近白，同一个圆点会在两套主题间来回翻色。代价是强调色选
@@ -757,7 +762,7 @@ html.cmx-panel-resizing webview {
 }
 
 .effort-slider-fill {
-  background: hsl(var(--success-vivid));
+  background: hsl(var(--effort-green));
   transition: width var(--motion-duration-fast) var(--motion-ease-out);
 }
 
@@ -774,8 +779,8 @@ html.cmx-panel-resizing webview {
      270deg = 向左侧：蓝色落在右端、绿色落在左端，与参考实现一致。 */
   background: linear-gradient(
     270deg in oklch shorter hue,
-    hsl(var(--primary)) 0%,
-    hsl(var(--success-vivid)) 100%
+    hsl(var(--effort-max-accent)) 0%,
+    hsl(var(--effort-green)) 100%
   );
 }
 
