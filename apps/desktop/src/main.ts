@@ -36,6 +36,7 @@ import { registerShellBridge } from './shell-bridge';
 import { createUnreadBadgeSync } from './unread-badge-wiring';
 import { createUpdaterService } from './updater';
 import { isVendorAssetPath } from './vendor-assets';
+import { showAndRaiseWindow } from './window-raise';
 import { attachWindowStatePersistence, loadWindowState } from './window-state';
 
 const APP_ID = 'com.codemux.desktop';
@@ -302,11 +303,9 @@ function showMainWindow(): void {
     mainWindow = createMainWindow();
     return;
   }
-  if (mainWindow.isMinimized()) {
-    mainWindow.restore();
-  }
-  mainWindow.show();
-  mainWindow.focus();
+  // Windows 上只 show+focus 会被前台锁拒掉(窗口压在别的软件底下),
+  // 这里补一次临时置顶的 Z 序提升,见 window-raise.ts。
+  showAndRaiseWindow(mainWindow);
 }
 
 function createMainWindow(): BrowserWindow {
