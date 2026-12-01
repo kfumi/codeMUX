@@ -326,19 +326,34 @@ function surfaceUnder(surface: Rgb, ink: Rgb, c: number, isDark: boolean): Rgb {
  *
  * 两档压在同一条亮度阶梯上（浅色越深越强、深色越亮越强）：
  *   浅色 会话标题 13 < 项目名 69 < 分区标题 112
- *   深色 会话标题 237 > 项目名 189 > 分区标题 151
- * 对比度（压在侧栏底上）：次级 ≈ 9.4:1、第三级 ≈ 4.8:1（浅）/ 6.5:1（深）——
- * 第三级是分区标题能用的最浅一档，再往下就掉出 AA 正文门槛。
+ *   深色 会话标题 237 > 项目名 148 > 分区标题 135
+ *
+ * 深色此前是 `0.72 + c*0.1` / `0.52 + c*0.15`：项目名落在满墨的 78%（实测灰 190），
+ * 与会话标题（灰 237）只差 47 级，而 ZCode 同一组是 137 vs 245 —— 差一倍。2026-12-01
+ * 按截图逐像素实测后把深色压到 56% / 50%，与会话标题拉开到 ~90 级。
+ *
+ * 浅色不动：`0.72 + c*0.1` / `0.52 + c*0.15` 在近白底上已经换算成灰 69 / 112，
+ * 与会话标题（灰 13）的梯度本来就够，压暗反而会让项目名和分区标题挤成一档。
+ *
+ * 下限由 AA 决定：分区标题压在侧栏底上必须 ≥ 4.5:1，深色 `#111111` 上对应灰 124
+ * （约 49%），所以深色 tertiary 的基准不能低于 0.50。`colorDerivation.test.ts`
+ * 钉着这条底线。
  */
 function sidebarForegroundTiers(
   sidebar: Rgb,
   ink: Rgb,
   c: number,
+  isDark: boolean,
 ): { secondary: Rgb; tertiary: Rgb } {
-  return {
-    secondary: mixRgb(sidebar, ink, 0.72 + c * 0.1),
-    tertiary: mixRgb(sidebar, ink, 0.52 + c * 0.15),
-  };
+  return isDark
+    ? {
+        secondary: mixRgb(sidebar, ink, 0.56 + c * 0.06),
+        tertiary: mixRgb(sidebar, ink, 0.5 + c * 0.06),
+      }
+    : {
+        secondary: mixRgb(sidebar, ink, 0.72 + c * 0.1),
+        tertiary: mixRgb(sidebar, ink, 0.52 + c * 0.15),
+      };
 }
 
 /**
@@ -619,7 +634,7 @@ export function deriveThemeTokens(seeds: ThemeSeeds, isDark: boolean): Record<st
   set('--sidebar-muted', hexToRgb(palette.hoverSurface));
   // 侧栏文字的两档弱化色（见 `sidebarForegroundTiers`）。它们让分区标题 / 项目名
   // 退到会话标题之后，而不是像此前那样全部取满墨色、由标题抢主体。
-  const sidebarTiers = sidebarForegroundTiers(surface, ink, normalizeContrast(seeds.contrast));
+  const sidebarTiers = sidebarForegroundTiers(surface, ink, normalizeContrast(seeds.contrast), isDark);
   set('--sidebar-fg-secondary', sidebarTiers.secondary);
   set('--sidebar-fg-tertiary', sidebarTiers.tertiary);
   set('--sidebar-glow', accent);

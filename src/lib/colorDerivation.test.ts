@@ -336,6 +336,11 @@ describe('colorDerivation', () => {
       .toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio(grayRgb(dark['--sidebar-fg-tertiary']), grayRgb(dark['--sidebar-bg'])))
       .toBeGreaterThanOrEqual(4.5);
+
+    // 深色下项目名必须比会话标题明显浅一档：ZCode 实测两者是灰 137 vs 245（差 108），
+    // 此前我们只差 47 级（190 vs 237），整片侧栏读起来「一样重」。这里钉住至少 60 级，
+    // 防止公式被无意改回「几乎同档」。
+    expect(darkFg - darkSecondary).toBeGreaterThanOrEqual(60);
   });
 
   it('keeps the composer context bar off both the page and the input surface', () => {
@@ -529,8 +534,8 @@ describe('colorDerivation', () => {
       '--sidebar-bg': '0 0% 6.67%',
       '--sidebar-border': '0 0% 13.73%',
       '--sidebar-fg': '0 0% 92.94%',
-      '--sidebar-fg-secondary': '0 0% 74.12%',
-      '--sidebar-fg-tertiary': '0 0% 59.22%',
+      '--sidebar-fg-secondary': '0 0% 58.04%',
+      '--sidebar-fg-tertiary': '0 0% 52.94%',
       '--sidebar-glow': '216.83 92.2% 59.8%',
       '--sidebar-muted': '0 0% 13.73%',
       '--success': '144.09 55.92% 51.96%',
