@@ -414,46 +414,62 @@ export function SessionList({
         </div>
       )}
 
-      {ungroupedSessions.length > 0 && (
-        <div className="space-y-1">
-          <SectionHeader
-            title="对话"
-            expanded={sidebarSections.conversationsExpanded}
-            toggleLabel="toggle-conversations-section"
-            onToggle={toggleConversationsExpanded}
-            actions={(
-              // 与项目行那个「在此项目中创建对话」同一套交互，只是这条不关联项目，
-              // 等价于顶部的「新对话」。悬停或键盘聚焦时才出现（见 SectionHeader）。
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    aria-label="新建对话"
-                    className="rounded-md p-1 text-[hsl(var(--sidebar-fg-tertiary))] transition-all duration-normal hover:bg-[hsl(var(--sidebar-glow)/0.06)] hover:text-[hsl(var(--sidebar-glow))]"
-                    onClick={onNewSession}
-                  >
-                    <MessageSquarePlus className="h-3.5 w-3.5" />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent side="right"><p>新建对话</p></TooltipContent>
-              </Tooltip>
-            )}
-          />
-          {sidebarSections.conversationsExpanded && ungroupedSessions.map((session) => (
-            <SessionItem
-              key={session.id}
-              session={session}
-              isActive={session.id === activeSessionId}
-              onClick={() => {
-                onSelectSession(session.id, null);
-              }}
-              onTogglePinned={(pinned) => void setSessionPinned(session.id, pinned)}
-              onArchive={() => archiveSession(session.id)}
-              onDelete={() => deleteSession(session.id)}
-              onRename={(title) => updateSessionTitle(session.id, title, { titleLocked: true })}
-            />
-          ))}
-        </div>
+      {/* 「对话」分区恒定渲染，与「项目」一致：分区本身是目录结构的一部分，
+          没有条目时展示「暂无对话」，而不是整块消失 —— 后者会让分区在不同会话
+          状态下忽隐忽现，读起来像布局在抖。项目分组内部也是同样的处理
+          （见 ProjectGroup 的 `section.sessions.length === 0`）。
+
+          但只有「列表已落定且确实为空」才展示分区：首屏加载中显示骨架屏、
+          全新空工作区显示下面的大空态块、daemon 异常显示告警 —— 这三种都不是
+          「没有对话」，再叠一行「暂无对话」会误导用户。 */}
+      {!showEmptyState && !showInitialSkeleton && !showDaemonIssue && (
+      <div className="space-y-1">
+        <SectionHeader
+          title="对话"
+          expanded={sidebarSections.conversationsExpanded}
+          toggleLabel="toggle-conversations-section"
+          onToggle={toggleConversationsExpanded}
+          actions={(
+            // 与项目行那个「在此项目中创建对话」同一套交互，只是这条不关联项目，
+            // 等价于顶部的「新对话」。悬停或键盘聚焦时才出现（见 SectionHeader）。
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="新建对话"
+                  className="rounded-md p-1 text-[hsl(var(--sidebar-fg-tertiary))] transition-all duration-normal hover:bg-[hsl(var(--sidebar-glow)/0.06)] hover:text-[hsl(var(--sidebar-glow))]"
+                  onClick={onNewSession}
+                >
+                  <MessageSquarePlus className="h-3.5 w-3.5" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="right"><p>新建对话</p></TooltipContent>
+            </Tooltip>
+          )}
+        />
+        {sidebarSections.conversationsExpanded && (
+          ungroupedSessions.length === 0 ? (
+            <p className="px-2.5 py-1 text-ui-compact text-[hsl(var(--sidebar-fg-tertiary))]">
+              暂无对话
+            </p>
+          ) : (
+            ungroupedSessions.map((session) => (
+              <SessionItem
+                key={session.id}
+                session={session}
+                isActive={session.id === activeSessionId}
+                onClick={() => {
+                  onSelectSession(session.id, null);
+                }}
+                onTogglePinned={(pinned) => void setSessionPinned(session.id, pinned)}
+                onArchive={() => archiveSession(session.id)}
+                onDelete={() => deleteSession(session.id)}
+                onRename={(title) => updateSessionTitle(session.id, title, { titleLocked: true })}
+              />
+            ))
+          )
+        )}
+      </div>
       )}
 
       {showEmptyState && (

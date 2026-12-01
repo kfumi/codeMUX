@@ -537,6 +537,31 @@ describe('SessionList', () => {
     expect(defaultProps.onNewSessionInProject).not.toHaveBeenCalled();
   });
 
+  it('keeps the conversations section visible with an empty hint when only projects exist', async () => {
+    // 回归用例：此前整个「对话」分区在无未分组会话时整块消失，分区会随会话状态
+    // 忽隐忽现；应像项目分组一样展开并展示「暂无对话」。
+    useSessionStore.setState({
+      sessions: [makeSession({ id: 'session-in-project', title: 'Project Session', project_id: 'project-1' })],
+      archivedSessions: [],
+      activeSessionId: null,
+      isLoading: false,
+      isArchivedLoading: false,
+      error: null,
+      hasLoadedOnce: true,
+      unreadSessions: new Set<string>(),
+    });
+    useProjectStore.setState({
+      projects: [makeProject({ id: 'project-1', name: 'codeMUX' })],
+      hasLoadedOnce: true,
+    });
+
+    renderSessionList();
+
+    // 分区标题还在（不再是整块消失），且展开时给出「暂无对话」提示。
+    expect(screen.getByRole('button', { name: 'toggle-conversations-section' })).toBeTruthy();
+    await waitFor(() => expect(screen.getByText('暂无对话')).toBeTruthy());
+  });
+
   it('retries daemon connection from the sidebar alert', async () => {
     getDaemonStartupErrorMock.mockReturnValue('连接失败');
     useSessionStore.setState({
