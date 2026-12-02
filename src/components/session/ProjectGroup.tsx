@@ -174,7 +174,10 @@ export function ProjectGroup({
             : <Folder className={projectIconClass} />
         )}
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
-          <span className="min-w-0 truncate text-sm font-medium">{project.name}</span>
+          {/* 项目名不加粗（默认 430）：ZCode 的 `text-foreground-subtle` 也是默认字重，
+              只有分区标题才 `font-medium`。三层全加粗会让项目名读起来和会话标题一样
+              「粗亮」，层级只剩颜色差。 */}
+          <span className="min-w-0 truncate text-sm">{project.name}</span>
           {/* 折叠时子会话不可见，未读绿点改挂在项目名右侧；展开时仍由会话行自己
               展示，避免同一个状态在层级里出现两次。 */}
           {!expanded && hasUnreadSessions ? (
@@ -302,7 +305,7 @@ export function ProjectGroup({
                   type="button"
                   aria-label={`展开显示项目 ${project.name} 的更多对话`}
                   onClick={onShowMoreSessions}
-                  className="flex min-w-0 flex-1 items-center justify-start gap-1 rounded-md px-1.5 py-1 text-ui-compact font-medium text-[hsl(var(--sidebar-fg-secondary))] transition-colors hover:bg-[hsl(var(--sidebar-muted))]/72 hover:text-[hsl(var(--sidebar-fg))]"
+                  className="flex min-w-0 flex-1 items-center justify-start gap-1 rounded-md px-1.5 py-1 text-ui-compact text-[hsl(var(--sidebar-fg-secondary))] transition-colors hover:bg-[hsl(var(--sidebar-muted))]/72 hover:text-[hsl(var(--sidebar-fg))]"
                 >
                   <ChevronDown className="h-3 w-3" />
                   展开显示
@@ -313,7 +316,7 @@ export function ProjectGroup({
                   type="button"
                   aria-label={`折叠显示项目 ${project.name} 的对话`}
                   onClick={onCollapseSessions}
-                  className="flex min-w-0 flex-1 items-center justify-start gap-1 rounded-md px-1.5 py-1 text-ui-compact font-medium text-[hsl(var(--sidebar-fg-secondary))] transition-colors hover:bg-[hsl(var(--sidebar-muted))]/72 hover:text-[hsl(var(--sidebar-fg))]"
+                  className="flex min-w-0 flex-1 items-center justify-start gap-1 rounded-md px-1.5 py-1 text-ui-compact text-[hsl(var(--sidebar-fg-secondary))] transition-colors hover:bg-[hsl(var(--sidebar-muted))]/72 hover:text-[hsl(var(--sidebar-fg))]"
                 >
                   <ChevronUp className="h-3 w-3" />
                   折叠显示

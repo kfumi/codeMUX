@@ -188,7 +188,11 @@ export function SessionItem({
                 data-marquee-hover-target="true"
                 className={cn(
                   'group relative flex items-center gap-1.5 rounded-md border border-transparent px-1.5 py-0.5 text-sm transition-colors duration-fast select-none [-webkit-touch-callout:none]',
-                  'cursor-pointer text-[hsl(var(--sidebar-fg))]/86',
+                  // 标题用满墨，不给透明度后缀：`/86` 会把浅色满墨 13 稀释成灰 46，
+                  // 与项目名（灰 69）只差 23 级，侧栏三档层级当场被抹平（深色受影响
+                  // 较小，所以此前只在深色下看得出效果）。活动/非活动的区别由行底色
+                  // 承担，与 ZCode 一致；AGENTS.md 也明令禁止给文字叠透明度。
+                  'cursor-pointer text-[hsl(var(--sidebar-fg))]',
                   'hover:bg-[hsl(var(--sidebar-muted))]/78 hover:text-[hsl(var(--sidebar-fg))]',
                   'dark:hover:border-[hsl(var(--sidebar-glow))]/14 dark:hover:bg-[hsl(var(--surface-3))]/74',
                   isActive && 'bg-[hsl(var(--sidebar-muted))] text-[hsl(var(--sidebar-fg))] dark:border-[hsl(var(--sidebar-border))]/70 dark:bg-[hsl(var(--foreground)/0.105)]',
@@ -212,7 +216,9 @@ export function SessionItem({
                   />
                 ) : (
                   <>
-                    <OverflowMarqueeText className="font-medium transition-colors duration-normal">
+                    {/* 会话标题不加粗（默认 430），与 ZCode 的 `text-foreground` 一致；
+                        层级由颜色档位承担，不靠字重叠加。 */}
+                    <OverflowMarqueeText className="transition-colors duration-normal">
                       {session.title || '未命名对话'}
                     </OverflowMarqueeText>
                     {session.is_read_only && (

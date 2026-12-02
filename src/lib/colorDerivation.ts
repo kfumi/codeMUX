@@ -321,23 +321,26 @@ function surfaceUnder(surface: Rgb, ink: Rgb, c: number, isDark: boolean): Rgb {
  * 同一套语义，但合成在**侧栏自己的底色**上（侧栏与内容面同取表面种子，见下）。
  *
  * 侧栏内部本来没有层级 —— 分区标题（置顶 / 项目 / 对话）此前用的是**满墨色**，
- * 比会话标题还重，读起来像「标题才是主体」。参考 ZCode 的侧栏（`text-foreground-subtle`
- * / `text-foreground-subtlest`）：标题最浅、项目名次之、会话标题最亮。
+ * 比会话标题还重，读起来像「标题才是主体」。
  *
- * 两档压在同一条亮度阶梯上（浅色越深越强、深色越亮越强）：
- *   浅色 会话标题 13 < 项目名 69 < 分区标题 112
- *   深色 会话标题 237 > 项目名 148 > 分区标题 135
+ * 取值**直接对齐 ZCode 的 `foreground-subtle` / `foreground-subtlest`**：
+ *   浅色 项目名 = ink 70%、分区标题 = ink 40%
+ *   深色 项目名 = ink 60%、分区标题 = ink 30%
+ * 换算到我们的种子：
+ *   浅色 标题 13 (18.9:1) > 项目名 85 (7.3:1) > 分区标题 156 (2.7:1)
+ *   深色 标题 237 (16.1:1) > 项目名 149 (6.3:1) > 分区标题 83 (2.5:1)
  *
- * 深色此前是 `0.72 + c*0.1` / `0.52 + c*0.15`：项目名落在满墨的 78%（实测灰 190），
- * 与会话标题（灰 237）只差 47 级，而 ZCode 同一组是 137 vs 245 —— 差一倍。2026-12-01
- * 按截图逐像素实测后把深色压到 56% / 50%，与会话标题拉开到 ~90 级。
+ * **分区标题这一档刻意低于 AA 4.5:1**（2026-12-01 用户明确要求与 ZCode 一致）。
+ * ZCode 原版同样是 2.1:1 / 2.4:1 —— 它把分区标题当「目录标签」而不是正文，靠
+ * `font-medium` 与分组留白表达层级。此前我们守 AA 把这一档钉在 4.6:1，结果是
+ * 项目名与分区标题只差 1.4 倍，看着「都是粗亮的」。这条豁免只覆盖分区标题
+ * （`SessionList` 的 SectionHeader），其余文字仍守 AA。
  *
- * 浅色不动：`0.72 + c*0.1` / `0.52 + c*0.15` 在近白底上已经换算成灰 69 / 112，
- * 与会话标题（灰 13）的梯度本来就够，压暗反而会让项目名和分区标题挤成一档。
+ * 项目名不再用 `font-medium`（ZCode 的 `text-foreground-subtle` 也是默认字重，
+ * 只有分区标题 `font-medium`）：三层全加粗会让项目名读起来和会话标题一样「粗亮」。
  *
- * 下限由 AA 决定：分区标题压在侧栏底上必须 ≥ 4.5:1，深色 `#111111` 上对应灰 124
- * （约 49%），所以深色 tertiary 的基准不能低于 0.50。`colorDerivation.test.ts`
- * 钉着这条底线。
+ * 会话标题**不带透明度后缀**（见 `SessionItem`）：给满墨色叠 `/86` 会在浅色下
+ * 把标题稀释成灰 46，与项目名只差 23 级，整条阶梯当场塌掉。
  */
 function sidebarForegroundTiers(
   sidebar: Rgb,
@@ -347,12 +350,12 @@ function sidebarForegroundTiers(
 ): { secondary: Rgb; tertiary: Rgb } {
   return isDark
     ? {
-        secondary: mixRgb(sidebar, ink, 0.56 + c * 0.06),
-        tertiary: mixRgb(sidebar, ink, 0.5 + c * 0.06),
+        secondary: mixRgb(sidebar, ink, 0.6 + c * 0.03),
+        tertiary: mixRgb(sidebar, ink, 0.3),
       }
     : {
-        secondary: mixRgb(sidebar, ink, 0.72 + c * 0.1),
-        tertiary: mixRgb(sidebar, ink, 0.52 + c * 0.15),
+        secondary: mixRgb(sidebar, ink, 0.7 + c * 0.03),
+        tertiary: mixRgb(sidebar, ink, 0.4),
       };
 }
 

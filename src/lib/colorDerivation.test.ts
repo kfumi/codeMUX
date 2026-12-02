@@ -331,16 +331,42 @@ describe('colorDerivation', () => {
     const darkTertiary = gray8(dark['--sidebar-fg-tertiary']);
     expect(darkFg).toBeGreaterThan(darkSecondary);
     expect(darkSecondary).toBeGreaterThan(darkTertiary);
-    // 最浅的那档（分区标题）仍要守住正文 AA：压在侧栏底上 ≥ 4.5:1。
-    expect(contrastRatio(grayRgb(light['--sidebar-fg-tertiary']), grayRgb(light['--sidebar-bg'])))
+
+    // 项目名仍守正文 AA（说明/元信息级别），压在侧栏底上 ≥ 4.5:1。
+    expect(contrastRatio(grayRgb(light['--sidebar-fg-secondary']), grayRgb(light['--sidebar-bg'])))
       .toBeGreaterThanOrEqual(4.5);
-    expect(contrastRatio(grayRgb(dark['--sidebar-fg-tertiary']), grayRgb(dark['--sidebar-bg'])))
+    expect(contrastRatio(grayRgb(dark['--sidebar-fg-secondary']), grayRgb(dark['--sidebar-bg'])))
       .toBeGreaterThanOrEqual(4.5);
 
-    // 深色下项目名必须比会话标题明显浅一档：ZCode 实测两者是灰 137 vs 245（差 108），
-    // 此前我们只差 47 级（190 vs 237），整片侧栏读起来「一样重」。这里钉住至少 60 级，
-    // 防止公式被无意改回「几乎同档」。
-    expect(darkFg - darkSecondary).toBeGreaterThanOrEqual(60);
+    // 分区标题**刻意低于 AA**：取值与 ZCode 的 `foreground-subtlest` 一致
+    // （墨色 40% / 30%），实测 2.7:1 / 2.5:1。它被当作「目录标签」而不是正文，
+    // 靠 `font-medium` 与分组留白表达层级；ZCode 原版同样是 2.1:1 / 2.4:1。
+    //
+    // 这条豁免是 2026-12-01 用户明确要求的（「调到和 zcode 一致」）。此前我们
+    // 把它钉在 AA 4.6:1，导致项目名与分区标题只差 1.4 倍，看着「都是粗亮的」。
+    // 这里钉住「确实比 ZCode 更淡的方向」，同时防止它淡到读不出来。
+    for (const [name, tokens] of [['light', light], ['dark', dark]] as const) {
+      const bg = grayRgb(tokens['--sidebar-bg']);
+      const terCr = contrastRatio(grayRgb(tokens['--sidebar-fg-tertiary']), bg);
+      expect(terCr, `${name} 分区标题`).toBeGreaterThanOrEqual(2.2);
+      expect(terCr, `${name} 分区标题`).toBeLessThan(4.5);
+    }
+
+    // 阶梯按**对比度**而不是灰度差衡量：灰度差在两套主题里不可比（浅色跨度 239、
+    // 深色 220），同一个比例换算出的人类感知层级并不对等。相邻两档的 CR 比值
+    // 都不低于 1.4 —— 此前深色次级 6.2:1 对标题 16.1:1（2.6 倍），而次级对
+    // 分区标题只有 1.18 倍，整条阶梯上疏下密，读起来「项目和分区标题一样重」。
+    //
+    // 另注：会话标题必须用满墨、不能叠透明度后缀。`SessionItem` 曾写 `/86`，
+    // 浅色下把满墨 13 稀释成灰 46，与项目名只差 23 级，这条断言就是它的回归钉。
+    for (const [name, tokens] of [['light', light], ['dark', dark]] as const) {
+      const bg = grayRgb(tokens['--sidebar-bg']);
+      const fgCr = contrastRatio(grayRgb(tokens['--sidebar-fg']), bg);
+      const secCr = contrastRatio(grayRgb(tokens['--sidebar-fg-secondary']), bg);
+      const terCr = contrastRatio(grayRgb(tokens['--sidebar-fg-tertiary']), bg);
+      expect(fgCr / secCr, `${name} 标题→项目名`).toBeGreaterThanOrEqual(1.4);
+      expect(secCr / terCr, `${name} 项目名→分区标题`).toBeGreaterThanOrEqual(1.4);
+    }
   });
 
   it('keeps the composer context bar off both the page and the input surface', () => {
@@ -464,8 +490,8 @@ describe('colorDerivation', () => {
       '--sidebar-bg': '0 0% 98.82%',
       '--sidebar-border': '0 0% 91.37%',
       '--sidebar-fg': '0 0% 5.1%',
-      '--sidebar-fg-secondary': '0 0% 27.06%',
-      '--sidebar-fg-tertiary': '0 0% 43.92%',
+      '--sidebar-fg-secondary': '0 0% 31.76%',
+      '--sidebar-fg-tertiary': '0 0% 61.18%',
       '--sidebar-glow': '216.83 92.2% 59.8%',
       '--sidebar-muted': '0 0% 94.12%',
       '--success': '145.79 78.1% 26.86%',
@@ -534,8 +560,8 @@ describe('colorDerivation', () => {
       '--sidebar-bg': '0 0% 6.67%',
       '--sidebar-border': '0 0% 13.73%',
       '--sidebar-fg': '0 0% 92.94%',
-      '--sidebar-fg-secondary': '0 0% 58.04%',
-      '--sidebar-fg-tertiary': '0 0% 52.94%',
+      '--sidebar-fg-secondary': '0 0% 60%',
+      '--sidebar-fg-tertiary': '0 0% 32.55%',
       '--sidebar-glow': '216.83 92.2% 59.8%',
       '--sidebar-muted': '0 0% 13.73%',
       '--success': '144.09 55.92% 51.96%',
