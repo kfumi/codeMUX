@@ -1,14 +1,16 @@
-import { ListTodo, MessageSquarePlus, Search, Settings, Smartphone, Timer } from 'lucide-react';
+import { ListTodo, MessageSquarePlus, Settings, Smartphone, Timer } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import { useShortcutAriaKeyshortcuts, useShortcutHint } from '../../hooks/useShortcutHint';
 import { useChatSearchStore } from '../../stores/chatSearchStore';
 import { useProjectStore } from '../../stores/projectStore';
+import { useSidebarViewStore } from '../../stores/sidebarViewStore';
 import { selectAttentionCount, useWorkTaskStore } from '../../stores/workTaskStore';
 import type { Project } from '../../types/project';
 import { cn } from '../../lib/utils';
 import { ProjectCreateDialog } from '../session/ProjectCreateDialog';
 import { SessionList } from '../session/SessionList';
+import { SessionListHeader } from '../session/SessionListHeader';
 import { ChatSearchDialog } from './ChatSearchDialog';
 import { ProjectExplorer } from '../workspace/ProjectExplorer';
 import { CompanionDialog } from '../companion/CompanionDialog';
@@ -48,15 +50,14 @@ export function Sidebar({
   const attentionCount = useWorkTaskStore((state) => selectAttentionCount(state.tasks));
   const chatSearchOpen = useChatSearchStore((state) => state.isOpen);
   const setChatSearchOpen = useChatSearchStore((state) => state.setOpen);
+  const sidebarView = useSidebarViewStore((state) => state.view);
+  const setSidebarView = useSidebarViewStore((state) => state.setView);
   // 搜索框挂在侧边栏里：切到设置页时侧边栏被替换、搜索框随之卸载，
   // 但开合状态在 store 里；不在这里收掉，回到会话视图会凭空弹出搜索框。
   useEffect(() => () => useChatSearchStore.getState().close(), []);
 
-  // 搜索是「搜索聊天或运行命令」的唯一入口，键位直接显示在按钮上
-  const searchShortcutHint = useShortcutHint('openSearch');
   const newSessionHint = useShortcutHint('newSession');
   const newSessionAria = useShortcutAriaKeyshortcuts('newSession');
-  const searchAria = useShortcutAriaKeyshortcuts('openSearch');
   const settingsHint = useShortcutHint('openSettings');
   const settingsAria = useShortcutAriaKeyshortcuts('openSettings');
   const [explorerProject, setExplorerProject] = useState<Project | null>(null);
@@ -108,21 +109,6 @@ export function Sidebar({
 
         <button
           type="button"
-          onClick={() => setChatSearchOpen(true)}
-          aria-keyshortcuts={searchAria ?? undefined}
-          className="group flex h-8 w-full items-center gap-2 rounded-lg pl-2.5 pr-2 text-sm text-[hsl(var(--sidebar-fg))] transition-colors duration-fast hover:bg-[hsl(var(--sidebar-muted))] hover:text-[hsl(var(--sidebar-fg))]"
-        >
-          <Search className="h-4 w-4 shrink-0" />
-          <span className="flex-1 truncate text-left">搜索</span>
-          {searchShortcutHint && (
-            <span className="shrink-0 text-ui-caption text-[hsl(var(--sidebar-fg-tertiary))] opacity-0 transition-opacity duration-fast group-hover:opacity-100 group-focus-visible:opacity-100">
-              {searchShortcutHint}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
           onClick={onOpenAutomation}
           className="flex h-8 w-full items-center gap-2 rounded-lg pl-2.5 pr-2 text-sm text-[hsl(var(--sidebar-fg))] transition-colors duration-fast hover:bg-[hsl(var(--sidebar-muted))] hover:text-[hsl(var(--sidebar-fg))]"
         >
@@ -146,10 +132,19 @@ export function Sidebar({
       </div>
 
       {/* 会话列表区与顶部导航之间用一条半透明分隔线 + 12px 间距分开 ——
-          对齐 ZCode 的 `border-t border-border/50 pt-3`。 */}
-      <div className="flex min-h-0 flex-1 flex-col border-t border-[hsl(var(--sidebar-border))]/50 pt-3">
+          对齐 ZCode 的 `border-t border-border/50`。ZCode 的 `--color-border` 是
+          「墨色叠加」：深色下是白色 10%，压在侧栏底上是**变亮**的线。codeMUX 的
+          `--sidebar-border` 深色是 13.73%（比侧栏底 16.86% 还暗），压上去几乎看不见。
+          这里直接用 `foreground` 的 5% 透明度：深色=白 5%、浅色=墨 5%，与 ZCode 一致。 */}
+      <div className="flex min-h-0 flex-1 flex-col border-t border-[hsl(var(--foreground)/0.05)] pt-3">
+        <SessionListHeader
+          view={sidebarView}
+          onViewChange={setSidebarView}
+          onOpenSearch={() => setChatSearchOpen(true)}
+        />
         <div className="flex-1 overflow-auto px-2 pb-3 scroll-smooth">
           <SessionList
+            view={sidebarView}
             onNewSessionInProject={onNewSessionInProject}
             onNewSession={onNewSession}
             onOpenProjectFiles={setExplorerProject}

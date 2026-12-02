@@ -19,7 +19,9 @@ import { buildSidebarProjection } from '../../lib/sidebarProjection';
 import { ImportSessionsDialog } from '../layout/ImportSessionsDialog';
 import { ProjectGroup } from './ProjectGroup';
 import { moveProjectToIndex, reorderFromDragEnd } from './projectReorder';
+import { RecentSessionsView } from './RecentSessionsView';
 import { SessionItem } from './SessionItem';
+import type { SidebarView } from '../../stores/sidebarViewStore';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { Button } from '../ui/button';
 import { cn } from '../../lib/utils';
@@ -31,6 +33,8 @@ interface SessionListProps {
   onOpenProjectFiles?: (project: import('../../types/project').Project) => void;
   onAddProject: () => void;
   onSelectSession: (sessionId: string, projectId: string | null) => void;
+  /** 当前列表视图；缺省为按项目。 */
+  view?: SidebarView;
 }
 
 /**
@@ -128,6 +132,7 @@ export function SessionList({
   onOpenProjectFiles = () => {},
   onAddProject,
   onSelectSession,
+  view = 'projects',
 }: SessionListProps) {
   // 工单 02:添加项目依赖壳的原生目录选择框,浏览器/移动形态隐藏入口而不是
   // 让用户点到一个必然报错的按钮。
@@ -313,7 +318,22 @@ export function SessionList({
           </Button>
         </div>
       )}
-      {pinnedSessions.length > 0 && (
+      {view === 'recent' && !showInitialSkeleton && !showDaemonIssue && (
+        <RecentSessionsView
+          sessions={sessions}
+          activeSessionId={activeSessionId}
+          onSelectSession={(sessionId) => {
+            const session = sessions.find((entry) => entry.id === sessionId);
+            onSelectSession(sessionId, session?.project_id ?? null);
+          }}
+          onToggleSessionPinned={(sessionId, pinned) => void setSessionPinned(sessionId, pinned)}
+          onArchiveSession={archiveSession}
+          onDeleteSession={deleteSession}
+          onRenameSession={(sessionId, title) => updateSessionTitle(sessionId, title, { titleLocked: true })}
+        />
+      )}
+
+      {view === 'projects' && pinnedSessions.length > 0 && (
         <div className="space-y-0.5">
           <SectionHeader
             title="置顶"
@@ -338,7 +358,7 @@ export function SessionList({
         </div>
       )}
 
-      {projects.length > 0 && (
+      {view === 'projects' && projects.length > 0 && (
         <div>
           <SectionHeader
             title="项目"
@@ -432,7 +452,7 @@ export function SessionList({
           但只有「列表已落定且确实为空」才展示分区：首屏加载中显示骨架屏、
           全新空工作区显示下面的大空态块、daemon 异常显示告警 —— 这三种都不是
           「没有对话」，再叠一行「暂无对话」会误导用户。 */}
-      {!showEmptyState && !showInitialSkeleton && !showDaemonIssue && (
+      {view === 'projects' && !showEmptyState && !showInitialSkeleton && !showDaemonIssue && (
       <div className="space-y-0.5">
         <SectionHeader
           title="对话"
@@ -482,7 +502,7 @@ export function SessionList({
       </div>
       )}
 
-      {showEmptyState && (
+      {view === 'projects' && showEmptyState && (
         <div className="flex flex-col items-center justify-center py-16 text-center">
           <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-2xl border border-[hsl(var(--sidebar-border))] bg-[hsl(var(--sidebar-accent))]/18 text-[hsl(var(--sidebar-accent))]">
             <MessageSquarePlus className="h-4 w-4" />
@@ -505,7 +525,7 @@ export function SessionList({
         </div>
       )}
 
-      {canPickDirectory && projects.length === 0 && sessions.length > 0 && (
+      {view === 'projects' && canPickDirectory && projects.length === 0 && sessions.length > 0 && (
         <button
           type="button"
           onClick={onAddProject}

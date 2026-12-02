@@ -150,13 +150,46 @@ describe('SessionList', () => {
     cleanup();
   });
 
-  function renderSessionList() {
+  function renderSessionList(overrides: Partial<React.ComponentProps<typeof SessionList>> = {}) {
     return render(
       <TooltipProvider>
-        <SessionList {...defaultProps} />
+        <SessionList {...defaultProps} {...overrides} />
       </TooltipProvider>,
     );
   }
+
+  it('renders the recent view as one flat list ordered by update time', () => {
+    useProjectStore.setState({
+      projects: [makeProject({ id: 'project-1', name: 'codeMUX' })],
+      activeProjectId: null,
+      isLoading: false,
+      error: null,
+    });
+    useSessionStore.setState({
+      sessions: [
+        makeSession({ id: 'older', title: 'Older Session', project_id: 'project-1', updated_at: '2026-06-20T00:00:00.000Z' }),
+        makeSession({ id: 'newer', title: 'Newer Session', updated_at: '2026-06-22T00:00:00.000Z' }),
+      ],
+      archivedSessions: [],
+      activeSessionId: null,
+      isLoading: false,
+      isArchivedLoading: false,
+      error: null,
+      unreadSessions: new Set<string>(),
+    });
+
+    const { container } = renderSessionList({ view: 'recent' });
+
+    // 最近更新视图不再有项目/置顶分区标题，只有一条扁平列表 + 日期段标题。
+    expect(screen.queryByRole('button', { name: 'toggle-projects-section' })).toBeNull();
+    expect(screen.getByText('Newer Session')).toBeTruthy();
+    expect(screen.getByText('Older Session')).toBeTruthy();
+    expect(container.querySelector('[data-timeline-date-heading]')).toBeTruthy();
+
+    // 新会话排在旧会话之前。
+    const titles = screen.getAllByText(/Session$/).map((node) => node.textContent);
+    expect(titles).toEqual(['Newer Session', 'Older Session']);
+  });
 
   it('does not render archived sessions in the left sidebar history', () => {
     renderSessionList();

@@ -63,12 +63,11 @@ describe('Sidebar 的键位提示', () => {
     cleanup();
   });
 
-  it('新对话与搜索把当前键位显示在按钮右侧', () => {
+  it('新对话把当前键位显示在按钮右侧', () => {
     renderSidebar();
 
     // 键位必须能被发现：改键后提示跟着变（ADR 0013）。
     expect(rowButton('新对话').textContent).toContain('Ctrl+N');
-    expect(rowButton('搜索').textContent).toContain('Ctrl+K');
     // 默认隐藏，鼠标移到那一行才出现（键盘聚焦时也要能看到）。
     const hint = screen.getByText('Ctrl+N');
     expect(hint.className).toContain('opacity-0');
@@ -76,11 +75,14 @@ describe('Sidebar 的键位提示', () => {
     expect(hint.className).toContain('group-focus-visible:opacity-100');
   });
 
-  it('剩余的两个入口都写出 aria-keyshortcuts', () => {
+  it('搜索收进任务列表标题栏，仍是可访问的图标入口', () => {
     renderSidebar();
 
     expect(rowButton('新对话').getAttribute('aria-keyshortcuts')).toBe('Control+N');
-    expect(rowButton('搜索').getAttribute('aria-keyshortcuts')).toBe('Control+K');
+    // 搜索不再占一整行，而是列表标题栏里的图标按钮。
+    const searchButton = screen.getByRole('button', { name: '搜索' });
+    expect(searchButton.getAttribute('aria-keyshortcuts')).toBe('Control+K');
+    expect(screen.getByTestId('sidebar-view-menu')).toBeTruthy();
   });
 
   it('顶层导航都在侧栏里：自动化 / 待办任务 / 设置各有一处入口', () => {
