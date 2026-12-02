@@ -67,6 +67,11 @@ export type TranscriptMessageRenderInput = {
   liveThinkingPresent?: boolean;
   /** 未提交实时思考的单行摘要。 */
   liveThinkingSummary?: string;
+  /**
+   * 过程组组头已由外层组容器渲染（子智能体面板把整段收进「固定组头 + 滚动面板」）。
+   * 为真时行内跳过组头与步骤容器的 `id`，避免重复。
+   */
+  runHeaderExternal?: boolean;
 };
 
 const TRANSCRIPT_COLLAPSED_USER_MESSAGE_CLASS = 'max-h-80 overflow-hidden';
@@ -123,6 +128,7 @@ export function CodeMuxTranscriptMessage({
   runTail,
   liveThinkingPresent = false,
   liveThinkingSummary,
+  runHeaderExternal = false,
 }: TranscriptMessageRenderInput) {
   const subagentSession = useSubagentStore((state) => state.sessions[sessionId]);
   const openSubagentInSidePanel = useSubagentStore((state) => state.openInSidePanel);
@@ -164,11 +170,12 @@ export function CodeMuxTranscriptMessage({
   const partsVisible = !shouldHideCollapsedContent
     && (rowHasNonRunParts || delegationCardVisible || runPartsVisible);
   const stepIndent = runGroupEligible && runPartsVisible ? ACTIVITY_RUN_STEP_INDENT_CLASS : undefined;
-  // 过程组组头只锚定在段首行（整轮收起时随整块隐藏）。
+  // 过程组组头只锚定在段首行（整轮收起时随整块隐藏）；外层组容器接管时行内跳过。
   const groupHeadVisible = runGroupEligible
     && runPlacement?.isHead === true
     && run != null
-    && !shouldHideCollapsedContent;
+    && !shouldHideCollapsedContent
+    && !runHeaderExternal;
   // 组头与步骤区的无障碍关联：段首行的内容容器即受控区域。
   const groupStepsId = groupHeadVisible && run ? `activity-run-steps-${run.runKey}` : undefined;
   const footerVisible = showFooter && !shouldHideCollapsedContent;

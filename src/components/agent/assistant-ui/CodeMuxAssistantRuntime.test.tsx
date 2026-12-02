@@ -2003,6 +2003,132 @@ describe('CodeMuxAssistantRuntimeProvider', () => {
     expect(header?.getAttribute('aria-expanded')).toBe('true');
   });
 
+  it('把展开的过程组收进「固定组头 + 内部滚动面板」', () => {
+    const { container } = render(<Harness sessionId="session-grouped-tools" />);
+
+    // 收起时组容器已经在（组头节点因此跨开合保持稳定），面板不渲染（没有空壳）。
+    expect(container.querySelector('[data-slot="activity-run-group-body"]')).toBeNull();
+    expect(container.querySelectorAll('[data-slot="tool-fallback-trigger"]')).toHaveLength(0);
+    const header = container.querySelector('[data-slot="activity-run-trigger"]') as HTMLElement;
+    expect(header).not.toBeNull();
+
+    fireEvent.click(header);
+
+    // 展开后整段收进组容器：组头在容器头部（不参与滚动），步骤在带最大高度的面板里。
+    const group = container.querySelector('[data-slot="activity-run-group"]')!;
+    expect(group).not.toBeNull();
+    const fixedHeader = group.querySelector('[data-slot="activity-run-group-header"]');
+    const body = group.querySelector('[data-slot="activity-run-group-body"]') as HTMLElement;
+
+    expect(fixedHeader?.querySelector('[data-slot="activity-run-trigger"]')).not.toBeNull();
+    // 组头不在滚动面板里：面板内不应再有第二个组头。
+    expect(body.querySelector('[data-slot="activity-run-trigger"]')).toBeNull();
+    expect(body.querySelectorAll('[data-slot="tool-fallback-trigger"]')).toHaveLength(2);
+    // 面板自身设了最大高度并允许纵向滚动（超过高度内部滚动，组头不动）。
+    expect(body.className).toContain('max-h-120');
+    expect(body.className).toContain('overflow-y-auto');
+    // 组头用 aria-controls 指向这个面板。
+    expect(header.getAttribute('aria-controls')).toBe(body.id);
+    expect(body.id).toBeTruthy();
+  });
+
+  it('精简 AI 输出展开后，整轮「已处理」开关也固定在滚动面板上方', () => {
+    useSettingsStore.setState((state) => ({
+      config: state.config ? { ...state.config, compact_ai_output: true } : state.config,
+    }));
+
+    // 整轮只含「思考 + 工具」两个纯步骤，最后一条正文收尾：展开整轮后这一整段
+    // 既满足成组门槛，又全是过程步骤，正是「整轮开关 + 组头 + 滚动面板」的组合。
+    const sessionId = 'session-compact-grouped-panel';
+    const events: AgentMessage[] = [
+      { kind: 'user', data: { content: 'check it' } },
+      {
+        kind: 'assistant',
+        data: {
+          type: 'assistant',
+          uuid: 'compact-think',
+          session_id: sessionId,
+          message: { role: 'assistant', content: [{ type: 'thinking', thinking: '先读入口' }] },
+          parent_tool_use_id: null,
+        },
+      },
+      {
+        kind: 'assistant',
+        data: {
+          type: 'assistant',
+          uuid: 'compact-tool',
+          session_id: sessionId,
+          message: {
+            role: 'assistant',
+            content: [{ type: 'tool_use', id: 'compact-tool-1', name: 'Read', input: { file_path: 'src/App.tsx' } }],
+          },
+          parent_tool_use_id: null,
+        },
+      },
+      {
+        kind: 'tool_result',
+        data: {
+          type: 'user',
+          uuid: 'compact-result',
+          session_id: sessionId,
+          message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'compact-tool-1', content: 'app' }] },
+          parent_tool_use_id: null,
+        },
+      },
+      {
+        kind: 'assistant',
+        data: {
+          type: 'assistant',
+          uuid: 'compact-final',
+          session_id: sessionId,
+          message: { role: 'assistant', content: [{ type: 'text', text: '完成。' }] },
+          parent_tool_use_id: null,
+        },
+      },
+      {
+        kind: 'result',
+        data: {
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          uuid: 'compact-result-end',
+          session_id: sessionId,
+          duration_ms: 1_000,
+          duration_api_ms: 1_000,
+          num_turns: 1,
+          result: '',
+          usage: { input_tokens: 1, output_tokens: 1 },
+        },
+      },
+    ];
+    useAgentStore.setState((state) => ({
+      events: { ...state.events, [sessionId]: events },
+      eventTimestamps: { ...state.eventTimestamps, [sessionId]: events.map((_, index) => index + 1) },
+    }));
+
+    const { container } = render(<Harness sessionId={sessionId} />);
+
+    // 先展开整轮：内部过程段成组（默认收起，组头在段首行内）。
+    fireEvent.click(screen.getByRole('button', { name: /展开AI过程/ }));
+    const firstHeader = container.querySelector('[data-slot="activity-run-trigger"]') as HTMLElement;
+    expect(firstHeader).not.toBeNull();
+
+    fireEvent.click(firstHeader);
+
+    // 展开的组把整轮开关与过程组头一起放在固定区，步骤面板在它们下方。
+    const group = container.querySelector('[data-slot="activity-run-group"]')!;
+    const fixedHeader = group.querySelector('[data-slot="activity-run-group-header"]')!;
+    const body = group.querySelector('[data-slot="activity-run-group-body"]') as HTMLElement;
+
+    // 整轮开关只渲染一次，且在固定区里（不随面板滚动）。
+    expect(screen.getAllByRole('button', { name: /收起AI过程/ })).toHaveLength(1);
+    expect(fixedHeader.querySelector('[data-slot="assistant-collapse-title"]')).not.toBeNull();
+    expect(fixedHeader.querySelector('[data-slot="activity-run-trigger"]')).not.toBeNull();
+    expect(body.querySelector('[data-slot="assistant-collapse-title"]')).toBeNull();
+    expect(body.querySelector('[data-slot="activity-run-trigger"]')).toBeNull();
+    expect(body.querySelectorAll('[data-slot="tool-fallback-trigger"]')).toHaveLength(1);
+  });
+
   it('keeps the whole turn visible when a delegation splits the steps', () => {
     const { container } = render(<Harness sessionId="session-explore-group" />);
 

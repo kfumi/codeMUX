@@ -601,6 +601,35 @@ describe('SubagentPreviewPanel', () => {
     expect(toolTriggers[1]!.textContent).toContain('App.tsx');
   });
 
+  it('展开的过程组收进「固定组头 + 内部滚动面板」（与主会话同款）', () => {
+    seedStore({
+      status: 'completed',
+      events: [
+        { type: 'tool_started', tool_use_id: 'c1', name: 'Grep', input: { pattern: 'AgentPanel' }, event_id: 'e1', timestamp: '2026-08-29T05:47:21.000Z' },
+        { type: 'tool_started', tool_use_id: 'c2', name: 'Read', input: { file_path: 'src/App.tsx' }, event_id: 'e2', timestamp: '2026-08-29T05:47:22.000Z' },
+        { type: 'tool_finished', tool_use_id: 'c1', content: 'matches', is_error: false, event_id: 'e2b', timestamp: '2026-08-29T05:47:22.100Z' },
+        { type: 'tool_finished', tool_use_id: 'c2', content: 'ok', is_error: false, event_id: 'e2c', timestamp: '2026-08-29T05:47:22.200Z' },
+        { type: 'assistant_message', content: [{ type: 'text', text: '完成' }], event_id: 'e3', timestamp: '2026-08-29T05:47:23.000Z' },
+      ],
+    });
+
+    const { container } = renderPanel();
+    const header = container.querySelector('[data-slot="activity-run-trigger"]') as HTMLElement;
+    fireEvent.click(header);
+
+    const group = container.querySelector('[data-slot="activity-run-group"]')!;
+    expect(group).not.toBeNull();
+    const fixedHeader = group.querySelector('[data-slot="activity-run-group-header"]')!;
+    const body = group.querySelector('[data-slot="activity-run-group-body"]') as HTMLElement;
+
+    expect(fixedHeader.querySelector('[data-slot="activity-run-trigger"]')).not.toBeNull();
+    expect(body.querySelector('[data-slot="activity-run-trigger"]')).toBeNull();
+    expect(body.querySelectorAll('[data-slot="tool-fallback-trigger"]')).toHaveLength(2);
+    expect(body.className).toContain('max-h-120');
+    expect(body.className).toContain('overflow-y-auto');
+    expect(header.getAttribute('aria-controls')).toBe(body.id);
+  });
+
   it('过程组的展开状态按子智能体身份隔离', () => {
     const events = [
       {

@@ -26,17 +26,30 @@ import {
 } from '@/stores/activityGroupStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { subagentTabTitle, useSubagentStore } from '@/stores/subagentStore';
- import {
+import {
   EMPTY_ACTIVITY_RUNS,
   buildActivityRuns,
   thinkingTailLine,
   type ActivityRun,
+  type ActivityRunPlacement,
 } from '@/lib/activityRuns';
 import { buildConversationTurns } from '../../lib/timeline/turns';
 import { subagentModelFromEvents, subagentStatusLabel } from '@/lib/subagentActivity';
 import { supplementSubagentMessagesWithParentSummary } from '@/lib/subagentParentSummary';
 import { subagentLiveTail } from '@/lib/subagentStreamingTail';
 import { SUBAGENT_STATUS_TONES } from '@/lib/subagentStatusTone';
+import {
+  isPureActivityStepMessage,
+  planActivityRunGroups,
+  type ActivityRunGroupEntry,
+  type ActivityRunRowMeta,
+} from '@/lib/activityRunGroups';
+import {
+  ActivityRunChromeContext,
+  ActivityRunGroupContainer,
+  ActivityRunGroupHead,
+  type ActivityRunChrome,
+} from '@/components/assistant-ui/activity-run';
 import { cn } from '@/lib/utils';
 import { SubagentLiveTailView } from './SubagentLiveTail';
 
@@ -46,6 +59,112 @@ interface SubagentPreviewPanelProps {
 }
 
 const EMPTY_PARENT_EVENTS: AgentMessage[] = [];
+
+type SubagentMessageRow = {
+  message: CodeMuxAssistantMessage;
+  collapseInfo: ReturnType<typeof getCollapseInfoForSourceIndices>;
+  run: ActivityRun | undefined;
+  runPlacement: ActivityRunPlacement | undefined;
+  runGroup: ReturnType<typeof deriveActivityRunGroup>;
+  liveThinkingAttached: boolean;
+};
+
+type SubagentMessagePlan =
+  | { kind: 'row'; index: number }
+  | {
+    kind: 'group';
+    runKey: string;
+    indices: number[];
+    controlsId: string;
+    open: boolean;
+    live: boolean;
+    stepCount: number;
+    completedText: string;
+    activeToolSummary?: string;
+    tail: string;
+    /** 未提交实时思考并入运行尾段时的组头摘要（子智能体没有 agentStore 实时缓冲）。 */
+    liveThinkingPresent: boolean;
+    liveThinkingSummary?: string;
+    chrome: ActivityRunChrome;
+  };
+
+/**
+ * 子智能体时间线的行归拢：与主线程同一套 `planActivityRunGroups`。
+ *
+ * 与主线程的差别只在「行身份」：这里没有 assistant-ui 的消息 id，用下标即可
+ * （渲染循环就是按下标取的），其余门槛、纯度、开合判定完全共用。
+ */
+function buildSubagentMessagePlan(
+  rows: readonly SubagentMessageRow[],
+  isRunning: boolean,
+  liveThinkingPresent: boolean,
+  liveThinkingSummary: string,
+): SubagentMessagePlan[] {
+  const metas: ActivityRunRowMeta[] = rows.map((row, index) => ({
+    id: String(index),
+    sourceEventIndex: row.message.metadata.sourceEventIndex,
+    pureSteps: isPureActivityStepMessage(
+      {
+        role: row.message.role,
+        content: row.message.content as readonly { type?: string; toolName?: string | null }[],
+      },
+      // footer 会画出来时这一行有恒可见内容，不能进滚动面板（与面板渲染同一判据）。
+      shouldShowTranscriptFooter({
+        role: row.message.role,
+        isFinalAssistantMessage: row.message.metadata.isFinalAssistantMessage,
+        isTimelineRunning: isRunning && index === rows.length - 1,
+      }),
+    ),
+    // 整轮收起时这一行本来就不渲染；把它算作隐藏，整段退回平铺（与主线程同口径）。
+    hidden: Boolean(row.collapseInfo && !row.collapseInfo.hideReasoningOnly),
+  }));
+
+  const plan = planActivityRunGroups({
+    rows: metas,
+    getRunKey: (sourceEventIndex) => rows
+      .find((row) => row.message.metadata.sourceEventIndex === sourceEventIndex)?.run?.runKey,
+    isRunGrouped: (runKey) => rows.some((row) => (
+      row.run?.runKey === runKey && row.runGroup.eligible
+    )),
+    getRunView: (runKey) => {
+      const row = rows.find((candidate) => candidate.run?.runKey === runKey);
+      return {
+        open: row?.runGroup.open ?? false,
+        ...(row?.runGroup.activeToolSummary !== undefined
+          ? { activeToolSummary: row.runGroup.activeToolSummary }
+          : {}),
+        tail: row?.run?.tail ?? '',
+        live: row?.run?.live === true,
+        completedText: row?.runGroup.completedText ?? '',
+        stepCount: row?.run?.stepCount ?? 0,
+      };
+    },
+  });
+
+  return plan.entries.map((entry: ActivityRunGroupEntry): SubagentMessagePlan => {
+    if (entry.kind === 'row') {
+      return { kind: 'row', index: Number(entry.id) };
+    }
+    return {
+      kind: 'group',
+      runKey: entry.runKey,
+      indices: entry.ids.map(Number),
+      controlsId: entry.controlsId,
+      open: entry.open,
+      live: entry.live,
+      stepCount: entry.stepCount,
+      completedText: entry.completedText,
+      ...(entry.activeToolSummary !== undefined ? { activeToolSummary: entry.activeToolSummary } : {}),
+      tail: entry.tail,
+      // 只有运行尾段才把未提交思考算进组头（与行内 deriveActivityRunGroup 同口径）。
+      liveThinkingPresent: entry.live && liveThinkingPresent,
+      ...(entry.live && liveThinkingPresent && liveThinkingSummary
+        ? { liveThinkingSummary }
+        : {}),
+      chrome: { headerIds: new Set([entry.headId]), toggleIds: new Set() },
+    };
+  });
+}
 
 /**
  * Read-only real-time preview of one subagent's timeline. There is no
@@ -223,6 +342,95 @@ export function SubagentPreviewPanel({ sessionId, subagentId }: SubagentPreviewP
 
   const isEmpty = displayMessages.length === 0;
 
+  // 每一条展示消息的行级派生（开合 / 折叠 / 是否纯步骤），渲染循环与归拢计划共用。
+  const messageRows = useMemo(
+    () => displayMessages.map((message) => {
+      const collapseInfo = compactAiOutput
+        ? getCollapseInfoForSourceIndices(
+          message.metadata.sourceEventIndices,
+          collapseInfoByEventIndex,
+          {
+            hasReasoning: message.content.some((part) => part.type === 'reasoning'),
+            isSplitHead: message.metadata.isSplitHead,
+          },
+        )
+        : undefined;
+      const runPlacement = activityRuns.placementByEventIndex.get(message.metadata.sourceEventIndex);
+      const run: ActivityRun | undefined = runPlacement
+        ? activityRuns.runByKey.get(runPlacement.runKey)
+        : undefined;
+      const liveThinkingAttached = run != null
+        && run.live
+        && run === tailRun
+        && liveThinkingPresent;
+      const runGroup = deriveActivityRunGroup({
+        run,
+        disclosure: readActivityGroupDisclosure(activityGroups, activityScopeKey, run?.runKey ?? ''),
+        hasDelegationCard: true,
+        liveThinkingAttached,
+      });
+      return { message, collapseInfo, run, runPlacement, runGroup, liveThinkingAttached };
+    }),
+    [
+      displayMessages,
+      compactAiOutput,
+      collapseInfoByEventIndex,
+      activityRuns,
+      tailRun,
+      liveThinkingPresent,
+      activityGroups,
+      activityScopeKey,
+    ],
+  );
+
+  const messagePlans = useMemo(
+    () => buildSubagentMessagePlan(messageRows, isRunning, liveThinkingPresent, liveThinkingSummary),
+    [messageRows, isRunning, liveThinkingPresent, liveThinkingSummary],
+  );
+  const externalHeaderIds = useMemo(
+    () => new Set(
+      messagePlans.flatMap((plan) => (plan.kind === 'group' ? [messageRows[plan.indices[0]!]!.message.id] : [])),
+    ),
+    [messagePlans, messageRows],
+  );
+
+  const renderTranscriptMessage = (index: number) => {
+    const row = messageRows[index]!;
+    const { message, collapseInfo, run, runPlacement, runGroup, liveThinkingAttached } = row;
+    return (
+      <CodeMuxTranscriptMessage
+        key={message.id}
+        message={message}
+        sessionId={sessionId}
+        timestamp={timestampsByMessage.get(message)}
+        showFooter={shouldShowTranscriptFooter({
+          role: message.role,
+          isFinalAssistantMessage: message.metadata.isFinalAssistantMessage,
+          isTimelineRunning: isRunning && index === displayMessages.length - 1,
+        })}
+        footerVariant="minimal"
+        userMode="prompt"
+        run={run}
+        runPlacement={runPlacement}
+        runOpen={runGroup.open}
+        onToggleRun={run ? () => toggleRun(run.runKey, runGroup.open) : undefined}
+        runGroupEligible={runGroup.eligible}
+        runPartsVisible={runGroup.partsVisible}
+        runCompletedText={runGroup.completedText}
+        runActiveToolSummary={runGroup.activeToolSummary}
+        runTail={run?.tail}
+        liveThinkingPresent={liveThinkingAttached}
+        liveThinkingSummary={liveThinkingAttached ? liveThinkingSummary : undefined}
+        collapseInfo={collapseInfo}
+        collapseExpanded={collapseInfo ? expandedTurnKeys.has(collapseInfo.turnKey) : false}
+        onToggleCollapse={collapseInfo
+          ? () => toggleExpandedTurn(collapseInfo.turnKey)
+          : undefined}
+        runHeaderExternal={externalHeaderIds.has(message.id)}
+      />
+    );
+  };
+
   return (
     <div className="relative flex h-full min-h-0 flex-col text-ui-body">
       {/* 表头对齐参考实现：第一行智能体名、第二行模型，右侧状态胶囊 + 时长。时长原先
@@ -293,69 +501,36 @@ export function SubagentPreviewPanel({ sessionId, subagentId }: SubagentPreviewP
              「回到底部」按钮：它 `bottom-4` + `h-8`，占住离底 16–48px 那条带，
              留白比它小时最后一行会被按钮压住。 */
           <div className="space-y-2 pb-14">
-            {displayMessages.map((message, messageIndex) => {              const collapseInfo = compactAiOutput
-                ? getCollapseInfoForSourceIndices(
-                  message.metadata.sourceEventIndices,
-                  collapseInfoByEventIndex,
-                  {
-                    hasReasoning: message.content.some((part) => part.type === 'reasoning'),
-                    isSplitHead: message.metadata.isSplitHead,
-                  },
-                )
-                : undefined;
-              // 这一行属于哪个处理段（连续思考 + 工具）：段首画折叠组头，段内只画缩进的步骤行。
-              const runPlacement = activityRuns.placementByEventIndex.get(message.metadata.sourceEventIndex);
-              const run: ActivityRun | undefined = runPlacement
-                ? activityRuns.runByKey.get(runPlacement.runKey)
-                : undefined;
-              // 折叠组语义与主线程同款（单一真源 deriveActivityRunGroup）：实时思考并入
-              // 运行尾段参与成组；未接管的组一律默认折叠，委派段跟随卡片开合。
-              const liveThinkingAttached = run != null
-                && run.live
-                && run === tailRun
-                && liveThinkingPresent;
-              const runGroup = deriveActivityRunGroup({
-                run,
-                disclosure: readActivityGroupDisclosure(activityGroups, activityScopeKey, run?.runKey ?? ''),
-                hasDelegationCard: true,
-                liveThinkingAttached,
-              });
-              const runOpen = runGroup.open;
-              const runGroupEligible = runGroup.eligible;
-              const runPartsVisible = runGroup.partsVisible;
-              const runCompletedText = runGroup.completedText;
-              const runActiveToolSummary = runGroup.activeToolSummary;
-
+            {messagePlans.map((plan) => {
+              if (plan.kind === 'row') {
+                return renderTranscriptMessage(plan.index);
+              }
               return (
-                <CodeMuxTranscriptMessage
-                  key={message.id}
-                  message={message}
-                  sessionId={sessionId}
-                  timestamp={timestampsByMessage.get(message)}
-                  showFooter={shouldShowTranscriptFooter({
-                    role: message.role,
-                    isFinalAssistantMessage: message.metadata.isFinalAssistantMessage,
-                    isTimelineRunning: isRunning && messageIndex === displayMessages.length - 1,
-                  })}
-                  footerVariant="minimal"
-                  userMode="prompt"
-                  run={run}
-                  runPlacement={runPlacement}
-                  runOpen={runOpen}
-                  onToggleRun={run ? () => toggleRun(run.runKey, runOpen) : undefined}
-                  runGroupEligible={runGroupEligible}
-                  runPartsVisible={runPartsVisible}
-                  runCompletedText={runCompletedText}
-                  runActiveToolSummary={runActiveToolSummary}
-                  runTail={run?.tail}
-                  liveThinkingPresent={liveThinkingAttached}
-                  liveThinkingSummary={liveThinkingAttached ? liveThinkingSummary : undefined}
-                  collapseInfo={collapseInfo}
-                  collapseExpanded={collapseInfo ? expandedTurnKeys.has(collapseInfo.turnKey) : false}
-                  onToggleCollapse={collapseInfo
-                    ? () => toggleExpandedTurn(collapseInfo.turnKey)
-                    : undefined}
-                />
+                <ActivityRunGroupContainer
+                  key={`run-${plan.runKey}`}
+                  runKey={plan.runKey}
+                  open={plan.open}
+                  controlsId={plan.controlsId}
+                  bodyClassName="mt-2 space-y-2"
+                  header={(
+                    <ActivityRunGroupHead
+                      stepCount={plan.stepCount}
+                      live={plan.live}
+                      open={plan.open}
+                      onToggle={() => toggleRun(plan.runKey, plan.open)}
+                      completedText={plan.completedText}
+                      activeToolSummary={plan.activeToolSummary}
+                      fallbackTail={plan.tail}
+                      liveThinkingPresent={plan.liveThinkingPresent}
+                      liveThinkingSummary={plan.liveThinkingSummary}
+                      controlsId={plan.controlsId}
+                    />
+                  )}
+                >
+                  <ActivityRunChromeContext.Provider value={plan.chrome}>
+                    {plan.indices.map(renderTranscriptMessage)}
+                  </ActivityRunChromeContext.Provider>
+                </ActivityRunGroupContainer>
               );
             })}
             {/* 未提交正文尾部：已到达、但信封还没来的那段。门槛只看「尾部非空」而

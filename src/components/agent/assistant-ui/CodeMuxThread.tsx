@@ -20,8 +20,12 @@ import { createIncrementalBlockParser } from '@/lib/incrementalMarkdownBlocks';
 import { MessageFooter, type MessageFooterStats } from '@/components/assistant-ui/message-footer';
 import {
   ACTIVITY_RUN_STEP_INDENT_CLASS,
+  ActivityRunChromeContext,
+  ActivityRunGroupContainer,
   ActivityRunGroupHead,
   ActivityStepThinking,
+  useActivityRunChrome,
+  type ActivityRunChrome,
 } from '@/components/assistant-ui/activity-run';
 import { SubagentActivityCard } from '@/components/assistant-ui/subagent-activity';
 import {
@@ -31,6 +35,14 @@ import {
   type ActivityRunPlacement,
   type ActivityRuns,
 } from '@/lib/activityRuns';
+import {
+  EMPTY_ACTIVITY_RUN_RENDER_PLAN,
+  isPureActivityStepMessage,
+  planActivityRunGroups,
+  type ActivityRunGroupEntry,
+  type ActivityRunRenderPlan,
+  type ActivityRunRowMeta,
+} from '@/lib/activityRunGroups';
 import { deriveActivityRunGroup, readActivityGroupDisclosure, useActivityGroupStore } from '@/stores/activityGroupStore';
 import { resolveLiveStreamContent } from './liveStreamContent';
 import {
@@ -772,18 +784,190 @@ function ScrollToBottomButton({
 function CodeMuxThreadMessages() {
   const messageIds = unstable_useThreadMessageIds();
   const lastMessageId = messageIds.length > 0 ? messageIds[messageIds.length - 1] : null;
+  const messages = useAuiState((state) => state.thread.messages);
+  const {
+    sessionId,
+    compactAiOutput,
+    collapseInfoByEventIndex,
+    expandedTurnKeys,
+    activityRuns,
+    activityGroups,
+    hasLiveThinkingBuffer,
+    onToggleExpandedTurn,
+    onToggleRun,
+    turnByEventIndex,
+    pendingTurnId,
+  } = useCodeMuxThreadRenderContext();
+
+  const plan = useMemo(
+    () => buildThreadActivityRunPlan({
+      messages,
+      sessionId,
+      compactAiOutput,
+      collapseInfoByEventIndex,
+      expandedTurnKeys,
+      activityRuns,
+      activityGroups,
+      hasLiveThinkingBuffer,
+      turnByEventIndex,
+      pendingTurnId,
+    }),
+    [
+      messages,
+      sessionId,
+      compactAiOutput,
+      collapseInfoByEventIndex,
+      expandedTurnKeys,
+      activityRuns,
+      activityGroups,
+      hasLiveThinkingBuffer,
+      turnByEventIndex,
+      pendingTurnId,
+    ],
+  );
 
   return (
     <LastMessageIdContext.Provider value={lastMessageId}>
-      {messageIds.map((messageId) => (
+      {plan.entries.map((entry) => (entry.kind === 'row' ? (
         <ThreadPrimitive.Unstable_MessageById
-          key={messageId}
-          messageId={messageId}
+          key={entry.id}
+          messageId={entry.id}
           components={MESSAGE_COMPONENTS}
         />
-      ))}
+      ) : (
+        <ActivityRunGroupShell
+          key={`run-${entry.runKey}`}
+          entry={entry}
+          sessionId={sessionId}
+          onToggleRun={onToggleRun}
+          onToggleExpandedTurn={onToggleExpandedTurn}
+        />
+      )))}
     </LastMessageIdContext.Provider>
   );
+}
+
+/**
+ * 一个过程组的容器：固定组头（＋可选的整轮「已处理」开关）在面板外，面板内部滚动。
+ *
+ * `memo` 的比较器逐字段比较 entry，而不是比对象身份：计划每次渲染都会重建 entry，
+ * 但历史组的内容并没有变——按字段比较才能让它们不跟着流式刷新重画。
+ */
+const ActivityRunGroupShell = memo(function ActivityRunGroupShell({
+  entry,
+  sessionId,
+  onToggleRun,
+  onToggleExpandedTurn,
+}: {
+  entry: Extract<ActivityRunGroupEntry, { kind: 'group' }>;
+  sessionId: string;
+  onToggleRun: (runKey: string, currentlyOpen: boolean) => void;
+  onToggleExpandedTurn: (turnKey: string) => void;
+}) {
+  const chrome = useMemo<ActivityRunChrome>(
+    () => ({
+      headerIds: new Set([entry.headId]),
+      toggleIds: entry.toggle ? new Set([entry.headId]) : EMPTY_CHROME_IDS,
+    }),
+    [entry.headId, entry.toggle],
+  );
+
+  const header = (
+    <>
+      {entry.toggle ? (
+        <AssistantCollapseToggle
+          expanded={entry.toggle.expanded}
+          durationMs={entry.toggle.durationMs}
+          stepCount={entry.toggle.stepCount}
+          onClick={() => onToggleExpandedTurn(entry.toggle!.turnKey)}
+        />
+      ) : null}
+      <ActivityRunGroupHead
+        stepCount={entry.stepCount}
+        live={entry.live}
+        open={entry.open}
+        onToggle={() => onToggleRun(entry.runKey, entry.open)}
+        completedText={entry.completedText}
+        activeToolSummary={entry.activeToolSummary}
+        fallbackTail={entry.tail}
+        sessionId={sessionId}
+        controlsId={entry.controlsId}
+      />
+    </>
+  );
+
+  // 收起时面板不渲染；展开时面板里放整段的行。
+  //
+  // 间距：组头原来住在消息行里，靠行自己的 `mb-2` 与下一步拉开。搬进容器后必须由
+  // 容器补回同一份节奏（`mb-2` 接住行距、`mt-1` 接住组头与步骤之间的 4px），
+  // 否则收起态组头会直接贴住下一段正文——这正是截图里「工具组和下面正文挨在一起」的原因。
+  // 面板内最后一行不再需要行尾间距（容器已提供），用 `last:mb-0` 收掉，避免叠加成 16px。
+  return (
+    <ActivityRunGroupContainer
+      runKey={entry.runKey}
+      open={entry.open}
+      header={header}
+      controlsId={entry.controlsId}
+      className="mb-2"
+      bodyClassName="mt-1 [&>[data-message-row]:last-child]:mb-0"
+    >
+      <ActivityRunChromeContext.Provider value={chrome}>
+        {entry.ids.map((id) => (
+          <ThreadPrimitive.Unstable_MessageById
+            key={id}
+            messageId={id}
+            components={MESSAGE_COMPONENTS}
+          />
+        ))}
+      </ActivityRunChromeContext.Provider>
+    </ActivityRunGroupContainer>
+  );
+}, activityRunGroupShellPropsEqual);
+
+const EMPTY_CHROME_IDS: ReadonlySet<string> = new Set();
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index += 1) {
+    if (a[index] !== b[index]) return false;
+  }
+  return true;
+}
+
+function activityRunGroupShellPropsEqual(
+  prev: { entry: Extract<ActivityRunGroupEntry, { kind: 'group' }>; sessionId: string; onToggleRun: unknown; onToggleExpandedTurn: unknown },
+  next: { entry: Extract<ActivityRunGroupEntry, { kind: 'group' }>; sessionId: string; onToggleRun: unknown; onToggleExpandedTurn: unknown },
+): boolean {
+  if (prev.sessionId !== next.sessionId
+    || prev.onToggleRun !== next.onToggleRun
+    || prev.onToggleExpandedTurn !== next.onToggleExpandedTurn) {
+    return false;
+  }
+  const a = prev.entry;
+  const b = next.entry;
+  if (a.runKey !== b.runKey
+    || a.headId !== b.headId
+    || a.controlsId !== b.controlsId
+    || a.open !== b.open
+    || a.live !== b.live
+    || a.stepCount !== b.stepCount
+    || a.completedText !== b.completedText
+    || a.activeToolSummary !== b.activeToolSummary
+    || a.tail !== b.tail
+    || !sameStringList(a.ids, b.ids)) {
+    return false;
+  }
+  const ta = a.toggle;
+  const tb = b.toggle;
+  if ((ta === undefined) !== (tb === undefined)) return false;
+  if (ta && tb && (ta.turnKey !== tb.turnKey
+    || ta.durationMs !== tb.durationMs
+    || ta.stepCount !== tb.stepCount
+    || ta.expanded !== tb.expanded)) {
+    return false;
+  }
+  return true;
 }
 
 function useCodeMuxThreadRenderContext() {
@@ -792,6 +976,129 @@ function useCodeMuxThreadRenderContext() {
     throw new Error('CodeMux thread message components must be rendered inside CodeMuxThreadRenderContext.');
   }
   return value;
+}
+
+/**
+ * 主线程的行归拢计划：哪些消息行要收进过程组容器、组头由哪个容器渲染。
+ *
+ * 只读 `MessageState` 的元数据与既有纯函数，不重新推导任何业务语义：
+ * - 段归属看 `sourceEventIndex` → `placementByEventIndex`；
+ * - 成组门槛与开合看 `deriveActivityRunGroup`（与行内渲染同一份真源）；
+ * - 「这一行是否纯步骤」看 `isPureActivityStepMessage`。
+ *
+ * 归拢结果只影响**渲染套壳**，不改变消息顺序与 id。
+ */
+function buildThreadActivityRunPlan(input: {
+  messages: readonly MessageState[];
+  sessionId: string;
+  compactAiOutput: boolean;
+  collapseInfoByEventIndex: Map<number, AssistantCollapseInfo>;
+  expandedTurnKeys: Set<string>;
+  activityRuns: ActivityRuns;
+  activityGroups: Record<string, boolean>;
+  hasLiveThinkingBuffer: boolean;
+  turnByEventIndex: Map<number, ConversationTurn<AgentMessage>>;
+  pendingTurnId?: string;
+}): ActivityRunRenderPlan {
+  if (input.messages.length === 0) {
+    return EMPTY_ACTIVITY_RUN_RENDER_PLAN;
+  }
+
+  const groupByRun = new Map<string, ReturnType<typeof deriveActivityRunGroup>>();
+  const rows: ActivityRunRowMeta[] = input.messages.map((message) => {
+    const sourceEventIndex = getSourceEventIndex(message);
+    const collapseInfo = input.compactAiOutput
+      ? getMessageCollapseInfo(message, input.collapseInfoByEventIndex)
+      : undefined;
+    const collapseExpanded = collapseInfo ? input.expandedTurnKeys.has(collapseInfo.turnKey) : false;
+    const hidden = Boolean(collapseInfo && !collapseExpanded && !collapseInfo.hideReasoningOnly);
+
+    const runPlacement = sourceEventIndex != null
+      ? input.activityRuns.placementByEventIndex.get(sourceEventIndex)
+      : undefined;
+    const run = runPlacement ? input.activityRuns.runByKey.get(runPlacement.runKey) : undefined;
+    if (run && !groupByRun.has(run.runKey)) {
+      groupByRun.set(
+        run.runKey,
+        deriveActivityRunGroup({
+          run,
+          disclosure: readActivityGroupDisclosure(input.activityGroups, input.sessionId, run.runKey),
+          liveThinkingAttached: run.live === true && input.hasLiveThinkingBuffer,
+        }),
+      );
+    }
+
+    return {
+      id: message.id,
+      ...(sourceEventIndex !== undefined ? { sourceEventIndex } : {}),
+      pureSteps: isPureActivityStepMessage(
+        {
+          role: message.role,
+          content: message.content as readonly { type?: string; toolName?: string | null }[],
+        },
+        // footer 会画出来时这一行有恒可见内容，不能进滚动面板。
+        !hidden && isFooterVisibleForMessage(message, input),
+      ),
+      hidden,
+      ...(collapseInfo?.isToggleMessage
+        ? {
+          toggle: {
+            turnKey: collapseInfo.turnKey,
+            durationMs: collapseInfo.durationMs,
+            stepCount: collapseInfo.stepCount,
+            expanded: collapseExpanded,
+          },
+        }
+        : {}),
+    };
+  });
+
+  return planActivityRunGroups({
+    rows,
+    getRunKey: (sourceEventIndex) => input.activityRuns.placementByEventIndex.get(sourceEventIndex)?.runKey,
+    isRunGrouped: (runKey) => groupByRun.get(runKey)?.eligible === true,
+    getRunView: (runKey) => {
+      const run = input.activityRuns.runByKey.get(runKey);
+      const group = groupByRun.get(runKey);
+      return {
+        open: group?.open ?? false,
+        ...(group?.activeToolSummary !== undefined
+          ? { activeToolSummary: group.activeToolSummary }
+          : {}),
+        tail: run?.tail ?? '',
+        live: run?.live === true,
+        completedText: group?.completedText ?? '',
+        stepCount: run?.stepCount ?? 0,
+      };
+    },
+  });
+}
+
+/**
+ * 这一行**实际**会不会画 footer：与行内 `shouldRenderAssistantFooter` 同一判据。
+ *
+ * 不能退化成「是不是最终助手消息」：段的最后一行经常就是最终助手消息，而 footer 还要
+ * 求回合已完成、不是 system、也不在等待子智能体收尾。用前者判断会把大多数多行段判成
+ * 「有恒可见内容」，归拢就永远不会生效。
+ */
+function isFooterVisibleForMessage(
+  message: MessageState,
+  input: {
+    turnByEventIndex: Map<number, ConversationTurn<AgentMessage>>;
+    pendingTurnId?: string;
+  },
+): boolean {
+  const sourceRole = message.metadata.custom?.sourceRole === 'system' ? 'system' : 'assistant';
+  const turn = getSourceEventIndices(message)
+    .map((eventIndex) => input.turnByEventIndex.get(eventIndex))
+    .find((candidate) => candidate?.footerAnchorEventIndex != null);
+  return shouldRenderAssistantFooter({
+    role: sourceRole,
+    isFinalAssistantMessage: message.metadata.custom?.isFinalAssistantMessage === true,
+    turnStatus: turn?.status,
+    turnId: turn?.id,
+    pendingTurnId: input.pendingTurnId,
+  });
 }
 
 function showRewindResultToast(mode: RewindMode, filesChanged?: number) {
@@ -2245,6 +2552,8 @@ const AssistantLikeMessage = memo(function AssistantLikeMessage({
   const openSubagentInSidePanel = useSubagentStore((state) => state.openInSidePanel);
   const forkSession = useSessionStore((state) => state.forkSession);
   const [isForking, setIsForking] = useState(false);
+  // 组容器已把这一行的组头 / 整轮开关搬到固定区：行内必须跳过，避免重复渲染。
+  const { headerExternal, toggleExternal } = useActivityRunChrome(message.id);
 
   if (bindings.render !== 'content') {
     return null;
@@ -2332,7 +2641,7 @@ const AssistantLikeMessage = memo(function AssistantLikeMessage({
           bindings.sourceRole === 'system' && 'text-muted-foreground',
         )}
       >
-        {bindings.compactToggle && bindings.collapse ? (
+        {bindings.compactToggle && bindings.collapse && !toggleExternal ? (
           <AssistantCollapseToggle
             expanded={bindings.collapseExpanded}
             durationMs={bindings.collapse.durationMs}
@@ -2356,7 +2665,7 @@ const AssistantLikeMessage = memo(function AssistantLikeMessage({
             ))}
           </SubagentActivityCard>
         ) : null}
-        {bindings.runGroupEligible && bindings.runHead && bindings.runKey && !bindings.hideCollapsedContent ? (
+        {bindings.runGroupEligible && bindings.runHead && bindings.runKey && !bindings.hideCollapsedContent && !headerExternal ? (
           <ActivityRunGroupHead
             stepCount={bindings.runStepCount ?? 0}
             live={bindings.runLive}

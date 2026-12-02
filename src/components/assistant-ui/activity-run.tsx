@@ -1,5 +1,5 @@
 import { Brain, ChevronRight, Sparkles } from 'lucide-react';
-import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Streamdown } from 'streamdown';
 
 import { useAgentStore, type AgentMessage } from '@/stores/agentStore';
@@ -19,6 +19,110 @@ import { cn } from '@/lib/utils';
  * 主线程与子智能体时间线共用同一个值，两边的步骤列才在同一条竖直线上。
  */
 export const ACTIVITY_RUN_STEP_INDENT_CLASS = 'ml-[5px] pl-4 space-y-0.5 min-w-0';
+
+/**
+ * 过程组展开面板的滚动类：组头在面板**外面**，只有步骤面板设最大高度并内部滚动。
+ * 高度取 `max-h-120`（30rem）——比工具卡详情（`max-h-90`）更宽裕，因为一段常含十几步；
+ * 内容不足时自然撑开，不出现空滚动条。不设 `overscroll-contain`：滚到端点后继续带动
+ * 外层对话滚动，而不是把滚轮困在面板里。
+ *
+ * 不额外加 `space-y-*`：每条消息行自带行尾间距（`mb-2` 等），再加一层会凭空多出 4px，
+ * 与归拢前展开时的行距对不上。
+ */
+export const ACTIVITY_RUN_GROUP_BODY_CLASS = [
+  'min-w-0 max-h-120 overflow-y-auto scrollbar-gutter-stable',
+].join(' ');
+
+/**
+ * 行内 chrome 外置标记：某个消息行原本要画的「过程组组头 / 整轮已处理开关」已经由
+ * 外层组容器接管，这一行必须跳过它们，避免重复。
+ *
+ * 用 context 而不是逐行传参：组容器包住的是 assistant-ui 的 `MessageById` 子树，
+ * 中间隔着运行时自己的 Provider，没法直接给每一行注入 prop。
+ */
+export type ActivityRunChrome = {
+  headerIds: ReadonlySet<string>;
+  toggleIds: ReadonlySet<string>;
+};
+
+export const ActivityRunChromeContext = createContext<ActivityRunChrome | null>(null);
+
+export type ActivityRunChromeMode = {
+  headerExternal: boolean;
+  toggleExternal: boolean;
+};
+
+export function useActivityRunChrome(messageId: string | undefined): ActivityRunChromeMode {
+  const chrome = useContext(ActivityRunChromeContext);
+  return {
+    headerExternal: messageId != null && chrome?.headerIds.has(messageId) === true,
+    toggleExternal: messageId != null && chrome?.toggleIds.has(messageId) === true,
+  };
+}
+
+/**
+ * 一个过程组的外壳：固定的组头 + 可滚动的步骤面板。
+ *
+ * 为什么需要外壳：一个处理段可以跨多条消息行（每个事件一行），而组头只画在段首行。
+ * 若把最大高度加在段首行的步骤容器上，段内后续行不会跟着滚——只有把整段的行收进
+ * 同一个面板，折叠组的「组头固定、内容滚动」才成立。
+ *
+ * 组头放在面板**外面**（而不是面板里加 `position: sticky`）：粘性元素只能在自己
+ * 父盒的范围内粘住，而段首行只包住它自己那一步；滚过该行后组头就会跟着走。
+ *
+ * 间距：组头原来住在消息行里，靠消息行自己的行尾间距与下一步拉开。搬出来后必须由
+ * 容器补回同一份节奏，否则组头会贴住上下文（收起时尤其明显——面板为空，组头下方
+ * 一点空隙都没有）。固定区内部按 `space-y-1`（4px，与消息行内原有节奏一致）处理
+ * 「整轮开关 → 过程组头」这一对；组头与步骤面板之间的距离由调用方的 `bodyClassName` 给。
+ */
+export function ActivityRunGroupContainer({
+  runKey,
+  open,
+  header,
+  controlsId,
+  className,
+  bodyClassName,
+  children,
+}: {
+  runKey: string;
+  /** 展开时才渲染面板：收起态组头下方不该留一层空壳。 */
+  open: boolean;
+  /** 固定区：过程组组头（＋精简模式下的整轮开关），不参与滚动。 */
+  header: ReactNode;
+  /** 受控步骤面板的 id（供组头 `aria-controls` 关联）。 */
+  controlsId?: string;
+  /** 容器自身的外边距（主线程用它接住消息行的行尾间距）。 */
+  className?: string;
+  /** 面板内部的额外排布（子智能体面板的列表用 `space-y-2`）。 */
+  bodyClassName?: string;
+  /** 段内各行（仍由调用方按消息行渲染）。 */
+  children: ReactNode;
+}) {
+  return (
+    <div
+      data-slot="activity-run-group"
+      data-run-key={runKey}
+      data-open={open ? 'true' : 'false'}
+      className={cn('flex min-w-0 flex-col', className)}
+    >
+      <div
+        data-slot="activity-run-group-header"
+        className="flex min-w-0 flex-col space-y-1"
+      >
+        {header}
+      </div>
+      {open ? (
+        <div
+          data-slot="activity-run-group-body"
+          {...(controlsId ? { id: controlsId } : {})}
+          className={cn(ACTIVITY_RUN_GROUP_BODY_CLASS, bodyClassName)}
+        >
+          {children}
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 const EMPTY_EVENTS: AgentMessage[] = [];
 
