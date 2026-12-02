@@ -4,7 +4,6 @@ import { useEffect, useState } from 'react';
 import { useShortcutAriaKeyshortcuts, useShortcutHint } from '../../hooks/useShortcutHint';
 import { useChatSearchStore } from '../../stores/chatSearchStore';
 import { useProjectStore } from '../../stores/projectStore';
-import { useSettingsStore } from '../../stores/settingsStore';
 import { selectAttentionCount, useWorkTaskStore } from '../../stores/workTaskStore';
 import type { Project } from '../../types/project';
 import { cn } from '../../lib/utils';
@@ -16,7 +15,7 @@ import { CompanionDialog } from '../companion/CompanionDialog';
 import { useCompanionStatus } from '../../hooks/useCompanionStatus';
 import { useHostCapabilities } from '../../hooks/useHostCapabilities';
 import { getCompanionVisualState, companionVisualStateLabel } from '../../lib/companion';
-import { Tooltip, TooltipContent, TooltipHint, TooltipTrigger } from '../ui/tooltip';
+import { TooltipHint } from '../ui/tooltip';
 
 interface SidebarProps {
   onNewSession: () => void;
@@ -161,15 +160,13 @@ export function Sidebar({
       </div>
 
       <div className="flex items-center gap-1 border-t border-[hsl(var(--sidebar-border))]/45 px-2 py-2">
-        <ProxyStatus />
-        <div className="flex-1" />
         <CompanionButton />
         <TooltipHint content={`打开设置${settingsHint ? ` · ${settingsHint}` : ''}`}>
           <button
             type="button"
             onClick={onOpenSettings}
             aria-keyshortcuts={settingsAria ?? undefined}
-            className="flex shrink-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm text-[hsl(var(--sidebar-fg))] transition-colors duration-fast hover:bg-[hsl(var(--sidebar-muted))] hover:text-[hsl(var(--sidebar-fg))] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--sidebar-bg))]"
+            className="ml-auto flex shrink-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm text-[hsl(var(--sidebar-fg))] transition-colors duration-fast hover:bg-[hsl(var(--sidebar-muted))] hover:text-[hsl(var(--sidebar-fg))] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--sidebar-bg))]"
           >
             <Settings className="h-3.5 w-3.5" />
             <span>设置</span>
@@ -184,44 +181,6 @@ export function Sidebar({
       />
       <ProjectCreateDialog open={createProjectOpen} onOpenChange={setCreateProjectOpen} />
     </div>
-  );
-}
-
-/**
- * 页脚的 Proxy 状态灯：圆点 + 「Proxy :4312」，来源与地址进 tooltip。
- *
- * 只读状态、不是按钮（点它没有去处），但保留 `tabIndex` + `role="status"`，
- * 键盘用户也能聚焦读到 tooltip。
- */
-function ProxyStatus() {
-  const proxyRunning = useSettingsStore((state) => state.proxyRunning);
-  const proxyUrl = useSettingsStore((state) => state.proxyUrl);
-  const port = proxyUrl?.match(/:(\d+)$/)?.[1];
-
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span
-          role="status"
-          tabIndex={0}
-          aria-label={proxyRunning ? `Proxy 运行中${port ? ` · :${port}` : ''}` : 'Proxy 未运行'}
-          className="flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-ui-caption text-[hsl(var(--sidebar-fg))]/70 outline-none focus-visible:ring-1 focus-visible:ring-ring/40"
-        >
-          <span
-            className={cn(
-              'inline-block h-1.5 w-1.5 rounded-full',
-              proxyRunning ? 'bg-[hsl(var(--success))]' : 'bg-[hsl(var(--sidebar-fg))]/30',
-            )}
-          />
-          <span>{proxyRunning ? `Proxy :${port ?? '...'}` : 'Proxy'}</span>
-        </span>
-      </TooltipTrigger>
-      <TooltipContent side="top">
-        <p>
-          {proxyRunning ? `由当前 Codex 会话自动运行 (${proxyUrl})` : '由 Codex 档案在会话启动时按需运行'}
-        </p>
-      </TooltipContent>
-    </Tooltip>
   );
 }
 
@@ -255,14 +214,17 @@ function CompanionButton() {
           type="button"
           onClick={handleOpen}
           aria-label="移动伴侣"
-          className={cn(
-            'flex shrink-0 items-center rounded-md p-2 transition-colors duration-fast hover:bg-[hsl(var(--sidebar-muted))]/78 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--sidebar-bg))]',
-            visualState === 'paired' && 'text-[hsl(var(--success-vivid))]',
-            (visualState === 'waiting' || visualState === 'reconnecting') && 'text-[hsl(var(--warning-vivid))]',
-            visualState === 'idle' && 'text-[hsl(var(--sidebar-fg))]/66',
-          )}
+          className="flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm text-[hsl(var(--sidebar-fg))] transition-colors duration-fast hover:bg-[hsl(var(--sidebar-muted))]/78 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--sidebar-bg))]"
         >
-          <Smartphone className="h-4 w-4" />
+          <Smartphone
+            className={cn(
+              'h-3.5 w-3.5',
+              visualState === 'paired' && 'text-[hsl(var(--success-vivid))]',
+              (visualState === 'waiting' || visualState === 'reconnecting') && 'text-[hsl(var(--warning-vivid))]',
+              visualState === 'idle' && 'text-[hsl(var(--sidebar-fg))]/66',
+            )}
+          />
+          <span>移动伴侣</span>
         </button>
       </TooltipHint>
       <CompanionDialog open={open} onOpenChange={setOpen} controller={controller} />

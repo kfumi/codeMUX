@@ -592,7 +592,9 @@ export function AgentPanel({ sessionId }: AgentPanelProps) {
                       onChange={handleModelChange}
                       reasoningEffort={reasoningEffort}
                       onReasoningEffortChange={handleReasoningEffortChange}
-                      disabled={isRunning || isReadOnly}
+                      // 运行中仍可切换模型/思考强度：只写入会话配置，不打断
+                      // 正在进行的这一轮，下一次发送才生效。
+                      disabled={isReadOnly}
                       compact={compact}
                       // The conversation composer is the one surface where
                       // picking a model and picking a level should be a single

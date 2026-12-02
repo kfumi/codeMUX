@@ -6,7 +6,6 @@ import {
   applyCodexWindowsSandboxPathCompatibility,
   buildMcpInstructions,
   getProviderMode,
-  shouldUseCodexChatCompatProxy,
 } from '../apps/sidecar/src/sessionRuntimeHelpers';
 import { getRuntimeFlavor } from '../apps/sidecar/src/runtimeEvents';
 
@@ -38,25 +37,6 @@ describe('getProviderMode', () => {
 describe('buildMcpInstructions', () => {
   it('returns undefined — probe-derived MCP instructions are no longer injected', () => {
     expect(buildMcpInstructions()).toBeUndefined();
-  });
-});
-
-describe('shouldUseCodexChatCompatProxy', () => {
-  it('keeps direct Responses mode for official OpenAI-compatible endpoints', () => {
-    expect(shouldUseCodexChatCompatProxy('https://api.deepseek.com')).toBe(false);
-    expect(shouldUseCodexChatCompatProxy('https://token-plan-cn.xiaomimimo.com/v1')).toBe(true);
-    expect(shouldUseCodexChatCompatProxy('https://openrouter.ai/api/v1')).toBe(true);
-  });
-
-  it('keeps direct Responses mode for the official OpenAI endpoint', () => {
-    expect(shouldUseCodexChatCompatProxy(undefined)).toBe(false);
-    expect(shouldUseCodexChatCompatProxy('https://api.openai.com/v1')).toBe(false);
-    expect(shouldUseCodexChatCompatProxy('https://api.openai.com')).toBe(false);
-  });
-
-  it('honors an explicit provider proxy override', () => {
-    expect(shouldUseCodexChatCompatProxy('https://openrouter.ai/api/v1', false)).toBe(false);
-    expect(shouldUseCodexChatCompatProxy('https://api.openai.com/v1', true)).toBe(true);
   });
 });
 

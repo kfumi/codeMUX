@@ -7,6 +7,7 @@ export function requiredProtocol(agentKind: AgentKind): Protocol | null {
     case 'claude_code':
       return 'anthropic';
     case 'codex':
+      return 'openai_responses';
     case 'opencode':
       return 'openai_compatible';
     // pi 双协议可用：Anthropic 优先、OpenAI 兼容兜底（与 Rust 侧一致）。
@@ -28,11 +29,9 @@ export function selectEndpoint(
   );
 }
 
-/** Codex 优先直连原生 Responses 端点，未配置时回退 OpenAI 兼容端点。 */
+/** Codex 只直连原生 Responses 端点。 */
 export function codexEndpoint(provider: ModelProvider): ProtocolEndpoint | null {
-  return (
-    selectEndpoint(provider, 'openai_responses') ?? selectEndpoint(provider, 'openai_compatible')
-  );
+  return selectEndpoint(provider, 'openai_responses');
 }
 
 /** pi 优先 Anthropic 端点（ANTHROPIC_* 凭据注入），回退 OpenAI 兼容端点。 */
@@ -77,7 +76,7 @@ export function providerUnusableReason(
     if (agentKind === 'claude_code') return '缺少 Anthropic 端点';
     if (agentKind === 'opencode') return '缺少 OpenAI 兼容端点';
     if (agentKind === 'pi') return '缺少 Anthropic 或 OpenAI 兼容端点';
-    return '缺少 OpenAI Responses 或 OpenAI 兼容端点';
+    return '缺少 OpenAI Responses 端点';
   }
   if (!effectiveApiKey(provider, endpoint)) return '未配置 API Key';
   if (!provider.default_model.trim()) return '未设置默认模型';

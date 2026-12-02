@@ -33,7 +33,6 @@ export function buildCustomProvider(input: {
       protocol: 'anthropic' as const,
       base_url: input.anthropicUrl.trim(),
       api_key_override: null,
-      codex_needs_proxy: null,
     });
   }
   if (input.openaiUrl.trim()) {
@@ -41,7 +40,6 @@ export function buildCustomProvider(input: {
       protocol: 'openai_compatible' as const,
       base_url: input.openaiUrl.trim(),
       api_key_override: null,
-      codex_needs_proxy: true,
     });
   }
   if (input.responsesUrl?.trim()) {
@@ -49,7 +47,6 @@ export function buildCustomProvider(input: {
       protocol: 'openai_responses' as const,
       base_url: input.responsesUrl.trim(),
       api_key_override: null,
-      codex_needs_proxy: false,
     });
   }
 
@@ -192,7 +189,7 @@ export function AddProviderDialog({ open, onOpenChange, onSubmit }: AddProviderD
                 placeholder="https://example.com/v1"
               />
               <p className="text-ui-caption text-muted-foreground">
-                可选；Codex 直连 Responses 接口，配置后不再使用兼容代理
+                Codex 仅使用 Responses 端点；不配置则 Codex 无法使用该供应商
               </p>
             </div>
             <div className="grid gap-2 rounded-lg border border-border/60 p-3">

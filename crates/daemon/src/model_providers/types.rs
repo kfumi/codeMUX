@@ -25,8 +25,6 @@ pub struct ProtocolEndpoint {
     pub base_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_override: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codex_needs_proxy: Option<bool>,
 }
 
 /// `Default` 只为测试夹具与增量构造服务：`id` 会是空串，真实模型必须显式
@@ -233,7 +231,8 @@ impl std::fmt::Debug for ModelProvider {
 pub fn required_protocol(agent_kind: AgentKind) -> Option<Protocol> {
     match agent_kind {
         AgentKind::ClaudeCode => Some(Protocol::Anthropic),
-        AgentKind::Codex | AgentKind::Opencode => Some(Protocol::OpenaiCompatible),
+        AgentKind::Codex => Some(Protocol::OpenaiResponses),
+        AgentKind::Opencode => Some(Protocol::OpenaiCompatible),
         // pi 双协议都可用；主协议取 Anthropic（凭据经 ANTHROPIC_* 注入），
         // 端点选择时回退 OpenAI 兼容。
         AgentKind::Pi => Some(Protocol::Anthropic),
@@ -250,16 +249,14 @@ pub fn select_endpoint(provider: &ModelProvider, protocol: Protocol) -> Option<&
 
 /// Picks the endpoint an agent kind should dial.
 ///
-/// Codex prefers a native Responses endpoint (`openai_responses`) when one is
-/// configured and falls back to the chat-completions endpoint; the other agent
-/// kinds keep their single required protocol.
+/// Codex only dials a native Responses endpoint (`openai_responses`); the other
+/// agent kinds keep their protocol, with pi falling back to chat-completions.
 pub fn select_agent_endpoint(
     provider: &ModelProvider,
     agent_kind: AgentKind,
 ) -> Option<&ProtocolEndpoint> {
     match agent_kind {
-        AgentKind::Codex => select_endpoint(provider, Protocol::OpenaiResponses)
-            .or_else(|| select_endpoint(provider, Protocol::OpenaiCompatible)),
+        AgentKind::Codex => select_endpoint(provider, Protocol::OpenaiResponses),
         AgentKind::Pi => select_endpoint(provider, Protocol::Anthropic)
             .or_else(|| select_endpoint(provider, Protocol::OpenaiCompatible)),
         other => {
@@ -372,7 +369,6 @@ mod tests {
                 protocol: Protocol::Anthropic,
                 base_url: "https://api.deepseek.com/anthropic".to_string(),
                 api_key_override: None,
-                codex_needs_proxy: None,
             });
         }
         if with_openai {
@@ -380,7 +376,11 @@ mod tests {
                 protocol: Protocol::OpenaiCompatible,
                 base_url: "https://api.deepseek.com".to_string(),
                 api_key_override: None,
-                codex_needs_proxy: Some(false),
+            });
+            endpoints.push(ProtocolEndpoint {
+                protocol: Protocol::OpenaiResponses,
+                base_url: "https://api.deepseek.com".to_string(),
+                api_key_override: None,
             });
         }
         ModelProvider {
@@ -476,7 +476,7 @@ mod tests {
         );
         assert_eq!(
             required_protocol(AgentKind::Codex),
-            Some(Protocol::OpenaiCompatible)
+            Some(Protocol::OpenaiResponses)
         );
         assert_eq!(required_protocol(AgentKind::GeminiCli), None);
     }
@@ -488,7 +488,6 @@ mod tests {
             protocol: Protocol::OpenaiResponses,
             base_url: "https://open.bigmodel.cn/api/v1".to_string(),
             api_key_override: None,
-            codex_needs_proxy: Some(false),
         };
         let json = serde_json::to_value(&endpoint).unwrap();
         assert_eq!(json["protocol"], "openai_responses");
@@ -497,21 +496,8 @@ mod tests {
     }
 
     #[test]
-    fn codex_prefers_responses_endpoint_and_falls_back_to_chat() {
-        let mut provider = deepseek_provider(true, true);
-        assert_eq!(
-            select_agent_endpoint(&provider, AgentKind::Codex).map(|endpoint| endpoint.protocol),
-            Some(Protocol::OpenaiCompatible)
-        );
-        provider.endpoints.insert(
-            0,
-            ProtocolEndpoint {
-                protocol: Protocol::OpenaiResponses,
-                base_url: "https://open.bigmodel.cn/api/v1".to_string(),
-                api_key_override: None,
-                codex_needs_proxy: Some(false),
-            },
-        );
+    fn codex_only_uses_responses_endpoint() {
+        let provider = deepseek_provider(true, true);
         assert_eq!(
             select_agent_endpoint(&provider, AgentKind::Codex).map(|endpoint| endpoint.protocol),
             Some(Protocol::OpenaiResponses)
@@ -528,17 +514,16 @@ mod tests {
     }
 
     #[test]
-    fn empty_responses_base_url_falls_back_to_chat() {
-        let mut provider = deepseek_provider(true, true);
+    fn empty_responses_base_url_does_not_fall_back_to_chat() {
+        let mut provider = deepseek_provider(false, true);
         provider.endpoints.push(ProtocolEndpoint {
             protocol: Protocol::OpenaiResponses,
             base_url: "  ".to_string(),
             api_key_override: None,
-            codex_needs_proxy: Some(false),
         });
         assert_eq!(
             select_agent_endpoint(&provider, AgentKind::Codex).map(|endpoint| endpoint.protocol),
-            Some(Protocol::OpenaiCompatible)
+            None
         );
     }
 
@@ -549,7 +534,6 @@ mod tests {
             protocol: Protocol::OpenaiResponses,
             base_url: "https://open.bigmodel.cn/api/v1".to_string(),
             api_key_override: None,
-            codex_needs_proxy: Some(false),
         });
         assert!(is_provider_usable(&provider, AgentKind::Codex));
         assert!(!is_provider_usable(&provider, AgentKind::Opencode));

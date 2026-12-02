@@ -28,8 +28,6 @@ pub enum NativeProfileConfig {
         api_key: String,
         openai_base_url: String,
         #[serde(default)]
-        codex_needs_proxy: Option<bool>,
-        #[serde(default)]
         advanced_config: Option<serde_json::Value>,
         #[serde(default)]
         auth_json: Option<String>,
@@ -78,7 +76,6 @@ impl std::fmt::Debug for NativeProfileConfig {
                 .finish(),
             Self::Codex {
                 openai_base_url,
-                codex_needs_proxy,
                 advanced_config,
                 auth_json,
                 config_toml,
@@ -89,7 +86,6 @@ impl std::fmt::Debug for NativeProfileConfig {
                 .debug_struct("Codex")
                 .field("api_key", &"[已脱敏]")
                 .field("openai_base_url", openai_base_url)
-                .field("codex_needs_proxy", codex_needs_proxy)
                 .field(
                     "advanced_config",
                     &advanced_config.as_ref().map(|_| "[已脱敏]"),
@@ -166,8 +162,6 @@ enum NativeProfileConfigRaw {
         api_key: String,
         openai_base_url: String,
         #[serde(default)]
-        codex_needs_proxy: Option<bool>,
-        #[serde(default)]
         advanced_config: Option<Value>,
         #[serde(default)]
         auth_json: Option<String>,
@@ -240,7 +234,6 @@ fn deserialize_native_profile_config(
         NativeProfileConfigRaw::Codex {
             api_key,
             openai_base_url,
-            codex_needs_proxy,
             advanced_config,
             auth_json,
             config_toml,
@@ -250,7 +243,6 @@ fn deserialize_native_profile_config(
         } => NativeProfileConfig::Codex {
             api_key,
             openai_base_url,
-            codex_needs_proxy,
             advanced_config,
             auth_json,
             config_toml,
@@ -566,7 +558,6 @@ mod tests {
             native_config: NativeProfileConfig::Codex {
                 api_key: String::new(),
                 openai_base_url: String::new(),
-                codex_needs_proxy: None,
                 advanced_config: None,
                 auth_json: None,
                 config_toml: None,
@@ -598,7 +589,6 @@ mod tests {
             native_config: NativeProfileConfig::Codex {
                 api_key: String::new(),
                 openai_base_url: String::new(),
-                codex_needs_proxy: None,
                 advanced_config: None,
                 auth_json: None,
                 config_toml: None,
@@ -623,7 +613,6 @@ mod tests {
             native_config: NativeProfileConfig::Codex {
                 api_key: String::new(),
                 openai_base_url: String::new(),
-                codex_needs_proxy: None,
                 advanced_config: None,
                 auth_json: None,
                 config_toml: None,

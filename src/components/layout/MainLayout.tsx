@@ -26,6 +26,9 @@ import { TitleBar, type TitleBarNavigation } from './TitleBar';
 const SIDEBAR_MIN = 264;
 const SIDEBAR_MAX = 500;
 const SIDEBAR_DEFAULT = 300;
+// 双击分割线恢复的推荐固定宽度：只比最小宽度略宽一点，够放下会话标题即可，
+// 把更多横向空间留给中间对话列。
+const SIDEBAR_RESET_WIDTH = 280;
 
 function clampSidebarWidth(width: number): number {
   return Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, width));
@@ -87,6 +90,9 @@ export function MainLayout({
   const sidebarDragging = useRef(false);
   const sidebarWidthRef = useRef(sidebarWidth);
   const [sidebarResizing, setSidebarResizing] = useState(false);
+  // 双击恢复推荐宽度时瞬时生效：这一帧关掉 width 过渡，落定后下一帧再恢复，
+  // 拖拽/折叠动画不受影响。
+  const [sidebarSnapping, setSidebarSnapping] = useState(false);
   const sidebarExistsRef = useRef(false);
   const sidebarInstant = sidebar != null && !sidebarExistsRef.current;
 
@@ -143,6 +149,20 @@ export function MainLayout({
     // 同一个动作既给按钮也给「折叠/展开侧边栏」命令用，逻辑只此一处
     useShellLayoutStore.getState().toggleSidebar(isNarrow);
   }, [isNarrow]);
+
+  const handleSidebarDoubleClick = useCallback(() => {
+    const width = clampSidebarWidth(SIDEBAR_RESET_WIDTH);
+    sidebarWidthRef.current = width;
+    setSidebarSnapping(true);
+    setSidebarWidth(width);
+    updateLayoutPreferences({ sidebarWidth: width });
+  }, []);
+
+  useEffect(() => {
+    if (!sidebarSnapping) return undefined;
+    const frame = window.requestAnimationFrame(() => setSidebarSnapping(false));
+    return () => window.cancelAnimationFrame(frame);
+  }, [sidebarSnapping]);
 
   // tooltip 里带出当前键位（用户改键后提示跟着变）
   const sidebarToggleHint = useShortcutHint('toggleSidebar');
@@ -288,7 +308,7 @@ export function MainLayout({
               // 抽屉盖住整个视口高度；控制条复制在抽屉内部（见下），否则被遮罩挡住。
               ? 'fixed inset-y-0 left-0 z-50 w-[92vw] max-w-96 shadow-[18px_0_44px_-30px_hsl(var(--surface-shadow-strong)/0.6)]'
               : 'relative shrink-0 border-r border-[hsl(var(--layout-divider))]',
-            sidebarResizing ? 'transition-none' : 'transition-[width,opacity,transform] duration-slow ease-motion-in-out',
+            sidebarResizing || sidebarSnapping ? 'transition-none' : 'transition-[width,opacity,transform] duration-slow ease-motion-in-out',
           )}
           style={isNarrow
             ? {
@@ -323,6 +343,10 @@ export function MainLayout({
             <div
               className="group absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize"
               onMouseDown={handleSidebarMouseDown}
+              onDoubleClick={handleSidebarDoubleClick}
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="调整侧栏宽度（双击恢复推荐宽度）"
             >
               {/* 高亮线必须与侧栏 `border-r` 同高：此前上下各让出
                   `--radius-content`，激活时两端会露出未高亮的 1px 底边，

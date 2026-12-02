@@ -146,13 +146,11 @@ function sampleProvider(id: string, models: string[], protocol: 'anthropic' | 'o
       {
         protocol,
         base_url: protocol === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1',
-        codex_needs_proxy: protocol === 'openai_compatible' ? true : null,
       },
       ...(protocol === 'anthropic'
         ? [{
-            protocol: 'openai_compatible' as const,
+            protocol: 'openai_responses' as const,
             base_url: 'https://api.openai.com/v1',
-            codex_needs_proxy: true,
           }]
         : []),
     ],

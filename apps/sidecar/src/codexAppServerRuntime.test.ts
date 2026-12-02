@@ -9,7 +9,6 @@ import {
   type AppServerTransportOptions,
 } from './appServerTransport.js';
 import { CodexAppServerRuntime, buildAppServerConfigOverrides } from './codexAppServerRuntime.js';
-import { proxyManager } from './proxyManager.js';
 import type { SidecarCommand } from './types.js';
 
 type EnsureCommand = Extract<SidecarCommand, { type: 'ensure_session' }>;
@@ -226,7 +225,6 @@ describe('CodexAppServerRuntime (fake app-server)', () => {
           }),
         );
         expect(eventTypes(events)).toContain('mcp_status_update');
-        expect(eventTypes(events)).toContain('proxy_status');
       } finally {
         await runtime.shutdown();
       }
@@ -2419,55 +2417,6 @@ describe('CodexAppServerRuntime interactive request approvals', () => {
     60_000,
   );
 
-  // ─── Issue 09: third-party upstream compat-proxy rehoming ───────────────
-
-  it(
-    'routes codex_needs_proxy providers through the local compat proxy',
-    async () => {
-      const { runtime, events, ensureCommand } = await createHarness(DEFAULT_SCENARIO);
-      try {
-        await runtime.ensure(ensureCommand({
-          apiKey: 'sk-third-party',
-          baseUrl: 'https://gateway.example.com/v1',
-          codexNeedsProxy: true,
-        }));
-
-        const proxyStatus = events.find((event) => event.type === 'proxy_status') as
-          | Record<string, unknown>
-          | undefined;
-        expect(proxyStatus).toMatchObject({ running: true });
-        expect(proxyStatus?.session_id).toBe('sess_1');
-        expect(String(proxyStatus?.upstreamBaseUrl)).toContain('gateway.example.com');
-      } finally {
-        await runtime.shutdown();
-        await proxyManager.stop();
-      }
-    },
-    60_000,
-  );
-
-  it(
-    'dials official OpenAI directly without starting the compat proxy',
-    async () => {
-      const { runtime, events, ensureCommand } = await createHarness(DEFAULT_SCENARIO);
-      try {
-        await runtime.ensure(ensureCommand({
-          apiKey: 'sk-official',
-          baseUrl: 'https://api.openai.com/v1',
-          codexNeedsProxy: false,
-        }));
-
-        const proxyStatus = events.find((event) => event.type === 'proxy_status') as
-          | Record<string, unknown>
-          | undefined;
-        expect(proxyStatus).toMatchObject({ running: false });
-      } finally {
-        await runtime.shutdown();
-      }
-    },
-    60_000,
-  );
-
   // ─── Issue 10: fork on the persistent app-server connection ─────────────
 
   it(
@@ -2605,28 +2554,17 @@ describe('CodexAppServerRuntime interactive request approvals', () => {
 });
 
 describe('buildAppServerConfigOverrides', () => {
-  it('returns session-scoped provider overrides for the effective base URL', () => {
+  it('returns session-scoped provider overrides for the upstream base URL', () => {
     const overrides = buildAppServerConfigOverrides({
-      effectiveBaseUrl: 'http://127.0.0.1:15722',
       upstreamBaseUrl: 'https://openrouter.ai/api/v1',
     });
     expect(overrides).toEqual([
       '-c', 'model_provider=codemux_session',
       '-c', 'model_providers.codemux_session.name=codemux_session',
-      '-c', 'model_providers.codemux_session.base_url=http://127.0.0.1:15722',
+      '-c', 'model_providers.codemux_session.base_url=https://openrouter.ai/api/v1',
       '-c', 'model_providers.codemux_session.wire_api=responses',
       '-c', 'model_providers.codemux_session.env_key=OPENAI_API_KEY',
     ]);
-  });
-
-  it('falls back to the upstream base URL when no compat proxy is active', () => {
-    const overrides = buildAppServerConfigOverrides({
-      upstreamBaseUrl: 'https://openrouter.ai/api/v1',
-    });
-    const baseUrlOverride = overrides.find((flag) => flag.includes('base_url='));
-    expect(baseUrlOverride).toBe(
-      'model_providers.codemux_session.base_url=https://openrouter.ai/api/v1',
-    );
   });
 
   it('returns no overrides when neither base URL is set', () => {

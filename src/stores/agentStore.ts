@@ -111,7 +111,6 @@ export type AgentMessage =
   | { kind: 'additional_directories_unavailable'; data: { content: string } }
   | { kind: 'session_summary'; data: SessionSummaryEvent }
   | { kind: 'mcp_status'; data: { servers: Record<string, string>; status?: string } }
-  | { kind: 'proxy_status'; data: { running: boolean; port: number | null; upstreamBaseUrl: string | null } }
   | { kind: 'todo_list'; data: { todos: TodoItem[] } }
   | { kind: 'streaming'; data: { event: Record<string, unknown>; session_id?: string } }
   | { kind: 'streaming_batch'; data: { events: Record<string, unknown>[]; session_id?: string } }
@@ -1890,16 +1889,6 @@ function createSessionEventHandler(
           },
         };
       });
-      return;
-    }
-
-    // Side-band runtime status (compat proxy indicator): never enters the
-    // message timeline.
-    if (event.kind === 'proxy_status') {
-      const localUrl = event.data.running && event.data.port
-        ? `http://127.0.0.1:${event.data.port}`
-        : null;
-      useSettingsStore.getState().setProxyRunning(event.data.running, localUrl);
       return;
     }
 

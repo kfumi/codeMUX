@@ -21,7 +21,6 @@ import {
   type AgentInputPayload,
 } from './agentInputPayload.js';
 import { emit } from './streamEventBatcher.js';
-import { proxyManager } from './proxyManager.js';
 import { setLogCtx, writeLog } from './writeLog.js';
 
 // Suppress unhandled abort rejections from child process termination during interrupt.
@@ -87,9 +86,6 @@ type SidecarCommandDispatcherOptions = {
   createOpenCodeRuntime: (cmd: EnsureSessionCommand) => SidecarRuntime;
   createPiRuntime: (cmd: EnsureSessionCommand) => SidecarRuntime;
   emit: (event: unknown) => void;
-  startProxy?: (cmd: Extract<SidecarCommand, { type: 'start_proxy' }>) => Promise<unknown>;
-  stopProxy: () => Promise<void>;
-  getProxyStatus?: () => Record<string, unknown>;
   exit: (code: number) => void;
 };
 
@@ -477,7 +473,6 @@ export function createSidecarCommandDispatcher(options: SidecarCommandDispatcher
             cleanupErrors.push(new Error(`${label}: ${String(error)}`));
           }
         };
-        await attemptCleanup('Failed to stop proxy', options.stopProxy);
         await attemptCleanup('Failed to shutdown runtimes', () => runtimes.shutdown());
         if (cleanupErrors.length > 0) {
           const aggregateError = new AggregateError(cleanupErrors, 'Sidecar shutdown cleanup failed');
@@ -486,25 +481,6 @@ export function createSidecarCommandDispatcher(options: SidecarCommandDispatcher
         options.exit(0);
         return;
       }
-      case 'start_proxy':
-        try {
-          await options.startProxy?.(cmd);
-          if (options.getProxyStatus) options.emit({ type: 'proxy_status', ...options.getProxyStatus() });
-        } catch (error) {
-          options.emit({ type: 'sidecar_error', error: `Failed to start proxy: ${String(error)}` });
-        }
-        return;
-      case 'stop_proxy':
-        try {
-          await options.stopProxy();
-          if (options.getProxyStatus) options.emit({ type: 'proxy_status', ...options.getProxyStatus() });
-        } catch (error) {
-          options.emit({ type: 'sidecar_error', error: `Failed to stop proxy: ${String(error)}` });
-        }
-        return;
-      case 'proxy_status':
-        if (options.getProxyStatus) options.emit({ type: 'proxy_status', ...options.getProxyStatus() });
-        return;
     }
   };
 
@@ -524,9 +500,6 @@ async function main(): Promise<void> {
     createOpenCodeRuntime: createOpenCodeSidecarRuntime,
     createPiRuntime: createPiSidecarRuntime,
     emit,
-    startProxy: (cmd) => proxyManager.start(cmd.apiKey, cmd.baseUrl, cmd.providerName, cmd.codexNeedsProxy),
-    stopProxy: () => proxyManager.stop(),
-    getProxyStatus: () => proxyManager.getStatus(),
     exit: (code) => process.exit(code),
   });
 

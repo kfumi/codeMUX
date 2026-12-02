@@ -198,30 +198,8 @@ function ensureEndpoint(
       protocol,
       base_url: baseUrl,
       api_key_override: null,
-      codex_needs_proxy:
-        protocol === 'openai_compatible' ? true : protocol === 'openai_responses' ? false : null,
     },
   ];
-}
-
-function setCodexNeedsProxy(endpoints: ProtocolEndpoint[], enabled: boolean): ProtocolEndpoint[] {
-  const hasOpenAi = endpoints.some((item) => item.protocol === 'openai_compatible');
-  if (!hasOpenAi) {
-    return [
-      ...endpoints,
-      {
-        protocol: 'openai_compatible',
-        base_url: '',
-        api_key_override: null,
-        codex_needs_proxy: enabled,
-      },
-    ];
-  }
-  return endpoints.map((endpoint) =>
-    endpoint.protocol === 'openai_compatible'
-      ? { ...endpoint, codex_needs_proxy: enabled }
-      : endpoint,
-  );
 }
 
 function catalogSortRank(row: CatalogRow): number {
@@ -508,9 +486,6 @@ export function ProviderConfigPanel() {
   };
   const persisted = Boolean(draft && providers.some((item) => item.id === draft.id));
   const apiKeyUrl = resolveProviderApiKeyUrl(draftTemplateId);
-  const codexNeedsProxy = Boolean(
-    draft?.endpoints.find((item) => item.protocol === 'openai_compatible')?.codex_needs_proxy,
-  );
   const canTestConnection = Boolean(
     draft && draft.api_key.trim() && resolveFetchBaseUrl(draft),
   );
@@ -1004,23 +979,6 @@ export function ProviderConfigPanel() {
                     })
                   }
                   placeholder="https://api.example.com/v1"
-                />
-              </div>
-              <div className="flex flex-col gap-2 rounded-lg border border-border/60 px-3 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-                <div className="min-w-0">
-                  <div className="text-sm font-medium">Codex 需要兼容代理</div>
-                  <div className="text-xs text-muted-foreground">
-                    仅对 OpenAI 兼容端点生效；已配置 Responses 端点时 Codex 优先直连
-                  </div>
-                </div>
-                <Switch
-                  checked={codexNeedsProxy}
-                  onCheckedChange={(enabled) =>
-                    setDraft({
-                      ...draft,
-                      endpoints: setCodexNeedsProxy(draft.endpoints, enabled),
-                    })
-                  }
                 />
               </div>
             </div>

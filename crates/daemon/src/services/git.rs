@@ -1372,7 +1372,6 @@ fn select_commit_message_provider(config: &AppConfig) -> Result<Provider, String
             .map(|model| model.id.clone())
             .collect(),
         context_1m: None,
-        codex_needs_proxy: openai.and_then(|endpoint| endpoint.codex_needs_proxy),
     })
 }
 
@@ -2579,7 +2578,6 @@ mod tests {
                 protocol: crate::model_providers::Protocol::OpenaiCompatible,
                 base_url: "https://api.openai.com".to_string(),
                 api_key_override: None,
-                codex_needs_proxy: None,
             }],
             models: vec![crate::model_providers::ProviderModel {
                 id: "gpt-test".to_string(),
@@ -2608,7 +2606,6 @@ mod tests {
                 protocol: crate::model_providers::Protocol::Anthropic,
                 base_url: "https://api.anthropic.com".to_string(),
                 api_key_override: None,
-                codex_needs_proxy: None,
             }],
             models: vec![crate::model_providers::ProviderModel {
                 id: "claude-test".to_string(),
@@ -2659,7 +2656,6 @@ mod tests {
                 protocol: crate::model_providers::Protocol::OpenaiCompatible,
                 base_url: "https://api.openai.com".to_string(),
                 api_key_override: None,
-                codex_needs_proxy: None,
             }],
             models: vec![
                 crate::model_providers::ProviderModel {
@@ -2702,7 +2698,6 @@ mod tests {
                 protocol: crate::model_providers::Protocol::Anthropic,
                 base_url: "https://api.anthropic.com".to_string(),
                 api_key_override: None,
-                codex_needs_proxy: None,
             }],
             models: vec![crate::model_providers::ProviderModel {
                 id: "claude-test".to_string(),

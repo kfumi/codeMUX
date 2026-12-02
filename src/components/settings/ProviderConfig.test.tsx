@@ -26,19 +26,16 @@ const {
             protocol: 'anthropic',
             base_url: 'https://api.deepseek.com/anthropic',
             api_key_override: null,
-            codex_needs_proxy: null,
           },
           {
             protocol: 'openai_compatible',
             base_url: 'https://api.deepseek.com',
             api_key_override: null,
-            codex_needs_proxy: false,
           },
           {
             protocol: 'openai_responses',
             base_url: 'https://api.deepseek.com',
             api_key_override: null,
-            codex_needs_proxy: false,
           },
         ],
         models: [
@@ -48,7 +45,6 @@ const {
         default_model: 'deepseek-v4-flash',
         opencode_provider_key: 'deepseek',
         opencode_npm: '@ai-sdk/openai-compatible',
-        default_codex_needs_proxy: false,
       },
       {
         id: 'zhipu',
@@ -58,20 +54,17 @@ const {
             protocol: 'anthropic',
             base_url: 'https://open.bigmodel.cn/api/anthropic',
             api_key_override: null,
-            codex_needs_proxy: null,
           },
           {
             protocol: 'openai_compatible',
             base_url: 'https://open.bigmodel.cn/api/paas/v4',
             api_key_override: null,
-            codex_needs_proxy: true,
           },
         ],
         models: [{ id: 'glm-4.7', name: 'GLM-4.7' }],
         default_model: 'glm-4.7',
         opencode_provider_key: 'zhipu',
         opencode_npm: '@ai-sdk/openai-compatible',
-        default_codex_needs_proxy: true,
       },
     ]),
   ),
@@ -194,7 +187,7 @@ describe('ProviderConfigPanel', () => {
     expect(resolveProviderApiKeyUrl('custom')).toBeNull();
   });
 
-  it('starts with empty models, no default column, and toggles codex proxy switch', async () => {
+  it('starts with empty models and no default column', async () => {
     render(<ProviderConfigPanel />);
 
     await waitFor(() => {
@@ -207,14 +200,6 @@ describe('ProviderConfigPanel', () => {
     expect(within(table).queryByText('默认')).toBeNull();
     expect(within(table).getByText(/暂无模型/)).toBeTruthy();
     expect(screen.queryByDisplayValue('deepseek-v4-flash')).toBeNull();
-
-    const switches = screen.getAllByRole('switch');
-    const proxySwitch = switches[switches.length - 1];
-    expect(proxySwitch.getAttribute('data-state')).toBe('unchecked');
-    fireEvent.click(proxySwitch);
-    await waitFor(() => {
-      expect(proxySwitch.getAttribute('data-state')).toBe('checked');
-    });
 
     expect(screen.queryByText(/Claude Code：/)).toBeNull();
     expect(screen.getByLabelText('显示密钥')).toBeTruthy();
@@ -237,11 +222,10 @@ describe('ProviderConfigPanel', () => {
     await waitFor(() => {
       expect(upsertModelProvider).toHaveBeenCalled();
       const saved = upsertModelProvider.mock.calls.at(-1)?.[0] as {
-        endpoints: Array<{ protocol: string; base_url: string; codex_needs_proxy: boolean | null }>;
+        endpoints: Array<{ protocol: string; base_url: string }>;
       };
       const responses = saved.endpoints.find((endpoint) => endpoint.protocol === 'openai_responses');
       expect(responses?.base_url).toBe('https://api.deepseek.com/v1');
-      expect(responses?.codex_needs_proxy).toBe(false);
     });
   });
 
@@ -371,7 +355,7 @@ describe('ProviderConfigPanel', () => {
           protocol: 'openai_compatible',
           base_url: 'https://api.openai.com/v1',
           api_key_override: null,
-          codex_needs_proxy: false,
+
         },
       ],
       models: [{ id: 'gpt-5', name: 'GPT-5' }],
@@ -425,8 +409,7 @@ describe('ProviderConfigPanel', () => {
               protocol: 'openai_compatible',
               base_url: 'https://api.deepseek.com',
               api_key_override: null,
-              codex_needs_proxy: false,
-            },
+              },
           ],
           models: [],
           default_model: '',
@@ -444,8 +427,7 @@ describe('ProviderConfigPanel', () => {
               protocol: 'openai_compatible',
               base_url: 'https://example.com',
               api_key_override: null,
-              codex_needs_proxy: true,
-            },
+              },
           ],
           models: [],
           default_model: '',
@@ -495,8 +477,7 @@ describe('ProviderConfigPanel', () => {
               protocol: 'openai_compatible',
               base_url: 'https://api.deepseek.com',
               api_key_override: null,
-              codex_needs_proxy: false,
-            },
+              },
           ],
           models: [{ id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash' }],
           default_model: 'deepseek-v4-flash',
@@ -514,8 +495,7 @@ describe('ProviderConfigPanel', () => {
               protocol: 'openai_compatible',
               base_url: 'https://example.com',
               api_key_override: null,
-              codex_needs_proxy: true,
-            },
+              },
           ],
           models: [{ id: 'default-model', name: 'Default Model' }],
           default_model: 'default-model',
@@ -561,8 +541,7 @@ describe('ProviderConfigPanel', () => {
               protocol: 'openai_compatible',
               base_url: 'https://example.com',
               api_key_override: null,
-              codex_needs_proxy: true,
-            },
+              },
           ],
           models: [{ id: 'default-model', name: 'Default Model' }],
           default_model: 'default-model',
@@ -580,8 +559,7 @@ describe('ProviderConfigPanel', () => {
               protocol: 'openai_compatible',
               base_url: 'https://api.deepseek.com',
               api_key_override: null,
-              codex_needs_proxy: false,
-            },
+              },
           ],
           models: [{ id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash' }],
           default_model: 'deepseek-v4-flash',
@@ -645,8 +623,7 @@ describe('ProviderConfigPanel', () => {
               protocol: 'openai_compatible',
               base_url: 'https://api.openai.com/v1',
               api_key_override: null,
-              codex_needs_proxy: false,
-            },
+              },
           ],
           models: [{ id: 'gpt-5', name: 'GPT-5' }],
           default_model: 'gpt-5',
@@ -689,8 +666,7 @@ describe('ProviderConfigPanel', () => {
               protocol: 'openai_compatible',
               base_url: 'https://api.openai.com/v1',
               api_key_override: null,
-              codex_needs_proxy: false,
-            },
+              },
           ],
           models: [{ id: 'gpt-5', name: 'GPT-5' }],
           default_model: 'gpt-5',
@@ -748,8 +724,7 @@ describe('ProviderConfigPanel', () => {
               protocol: 'openai_compatible',
               base_url: 'https://api.openai.com/v1',
               api_key_override: null,
-              codex_needs_proxy: false,
-            },
+              },
           ],
           models: [{ id: 'gpt-5', name: 'GPT-5' }],
           default_model: 'gpt-5',
@@ -808,8 +783,7 @@ describe('ProviderConfigPanel', () => {
               protocol: 'openai_compatible',
               base_url: 'https://api.openai.com/v1',
               api_key_override: null,
-              codex_needs_proxy: false,
-            },
+              },
           ],
           models: [
             { id: 'gpt-5', name: 'GPT-5', thinking_levels: ['none', 'low', 'high'] },
@@ -878,8 +852,7 @@ describe('ProviderConfigPanel', () => {
               protocol: 'openai_compatible',
               base_url: 'https://api.openai.com/v1',
               api_key_override: null,
-              codex_needs_proxy: false,
-            },
+              },
           ],
           // 手写配置里的空数组 = 明确不支持思考，开关应显示为关且原样保存。
           models: [{ id: 'gpt-5', name: 'GPT-5', thinking_levels: [] }],
@@ -929,8 +902,7 @@ describe('ProviderConfigPanel', () => {
               protocol: 'openai_compatible',
               base_url: 'https://api.openai.com/v1',
               api_key_override: null,
-              codex_needs_proxy: false,
-            },
+              },
           ],
           // 完全没有 thinking_levels 字段 = 用户还没配过。
           models: [{ id: 'gpt-5', name: 'GPT-5' }],
@@ -991,8 +963,7 @@ describe('ProviderConfigPanel', () => {
               protocol: 'openai_compatible',
               base_url: 'https://api.openai.com/v1',
               api_key_override: null,
-              codex_needs_proxy: false,
-            },
+              },
           ],
           models: [{ id: 'gpt-5', name: 'GPT-5' }],
           default_model: 'gpt-5',
@@ -1063,8 +1034,7 @@ describe('ProviderConfigPanel', () => {
               protocol: 'openai_compatible',
               base_url: 'https://api.openai.com/v1',
               api_key_override: null,
-              codex_needs_proxy: false,
-            },
+              },
           ],
           models: [{ id: 'gpt-5', name: 'GPT-5' }],
           default_model: 'gpt-5',
@@ -1109,8 +1079,7 @@ describe('ProviderConfigPanel', () => {
               protocol: 'openai_compatible',
               base_url: 'https://api.openai.com/v1',
               api_key_override: null,
-              codex_needs_proxy: false,
-            },
+              },
           ],
           models: [{ id: 'my-proxy/internal-7', name: 'Internal 7' }],
           default_model: 'my-proxy/internal-7',

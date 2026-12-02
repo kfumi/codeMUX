@@ -71,7 +71,6 @@ export interface ProtocolEndpoint {
   protocol: Protocol;
   base_url: string;
   api_key_override?: string | null;
-  codex_needs_proxy?: boolean | null;
 }
 
 export interface ProviderModel {
@@ -157,7 +156,6 @@ export interface BuiltinProviderTemplate {
   default_model: string;
   opencode_provider_key?: string | null;
   opencode_npm?: string | null;
-  default_codex_needs_proxy?: boolean;
 }
 
 /** @deprecated Legacy unified provider; prefer ModelProvider. */
@@ -170,7 +168,6 @@ export interface Provider {
   default_model: string;
   models?: string[];
   context_1m?: boolean;
-  codex_needs_proxy?: boolean;
 }
 
 export interface BrowserControlSettings {

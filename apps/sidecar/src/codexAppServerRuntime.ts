@@ -5,8 +5,8 @@
 // resumes) a thread, `sendInput` runs a turn and normalizes app-server
 // notifications into the existing CodeMUX Event protocol via
 // CodexTurnEventNormalizer. Official OpenAI endpoints are dialed directly;
-// providers flagged `codex_needs_proxy` route through the shared compat proxy
-// (Issue 09). Fork reuses this long-lived connection via `thread/fork`
+// third-party providers must expose a native Responses endpoint. Fork reuses
+// this long-lived connection via `thread/fork`
 // (Issue 10). Plan Mode runs through `collaborationMode` presets and closes
 // with a synthetic Plan Approval Interactive Request (Issue 07).
 
@@ -80,9 +80,7 @@ import {
 import { createTurnIdleGuard, type TurnIdleGuard } from './turnIdleGuard.js';
 import {
   applyCodexWindowsSandboxPathCompatibility,
-  shouldUseCodexChatCompatProxy,
 } from './sessionRuntimeHelpers.js';
-import { proxyManager } from './proxyManager.js';
 import { setLogCtx, writeLog } from './writeLog.js';
 import {
   DEFAULT_CODEX_CONTEXT_WINDOW,
@@ -160,13 +158,6 @@ type CodexSessionBootstrap = {
   cwd: string;
   apiKey?: string;
   upstreamBaseUrl?: string;
-  /**
-   * Issue 09: base URL the app-server should dial — the local compat proxy
-   * listening URL when the provider needs protocol translation, otherwise the
-   * upstream endpoint directly.
-   */
-  effectiveBaseUrl?: string;
-  codexNeedsProxy?: boolean;
   model?: string;
   /**
    * Provider the daemon bound this session to. Carried so a runtime-learned
@@ -280,7 +271,6 @@ export class CodexAppServerRuntime implements SidecarRuntime {
       cwd,
       apiKey: cmd.apiKey,
       upstreamBaseUrl: cmd.baseUrl,
-      codexNeedsProxy: cmd.codexNeedsProxy,
       model: cmd.model,
       reasoningEffort: normalizeReasoningEffort(cmd.reasoningEffort),
       permissionConfig: cmd.permissionConfig,
@@ -299,25 +289,13 @@ export class CodexAppServerRuntime implements SidecarRuntime {
         `[codex-app-server] Session ensured: session_id=${cmd.sessionId || 'none'} cwd=${cwd} thread=${this.threadId}\n`,
       );
       this.emitEvent({ type: 'mcp_status_update', servers: {}, status: 'ready' });
-      this.emitEvent({
-        type: 'proxy_status',
-        // daemon 按 session_id 路由广播;缺失会被 timeline 过滤器丢弃
-        session_id: cmd.sessionId || '',
-        ...proxyManager.getStatus(),
-      });
       return;
     }
 
     const ensureStartedAt = Date.now();
     await this.teardownTransport();
 
-    // Issue 09: providers flagged codex_needs_proxy (or non-official hosts)
-    // route through the shared compat proxy; official OpenAI dials directly.
-    const effectiveBaseUrl = await this.resolveUpstreamRouting(requestedConfig);
-    const config: CodexSessionBootstrap = {
-      ...requestedConfig,
-      ...(effectiveBaseUrl !== undefined ? { effectiveBaseUrl } : {}),
-    };
+    const config: CodexSessionBootstrap = requestedConfig;
 
     this.configFingerprint = nextFingerprint;
     this.config = config;
@@ -365,8 +343,7 @@ export class CodexAppServerRuntime implements SidecarRuntime {
       // pin every session to whatever upstream the standalone Codex CLI last
       // selected (config wins over the OPENAI_BASE_URL env var).
       args: [
-        // `config` (not requestedConfig): carries effectiveBaseUrl — the
-        // compat-proxy listening URL when codex_needs_proxy routing is on.
+        // Session-scoped provider overrides win over the user's global config.
         ...buildAppServerConfigOverrides(config),
         ...CODEX_APP_SERVER_DEFAULT_ARGS,
       ],
@@ -459,12 +436,6 @@ export class CodexAppServerRuntime implements SidecarRuntime {
     }
 
     this.emitEvent({ type: 'mcp_status_update', servers: {}, status: 'ready' });
-    this.emitEvent({
-      type: 'proxy_status',
-      // daemon 按 session_id 路由广播;缺失会被 timeline 过滤器丢弃
-      session_id: requestedConfig.sessionId ?? '',
-      ...proxyManager.getStatus(),
-    });
   }
 
   updatePermissions(cmd: UpdatePermissionsCommand): void {
@@ -1669,41 +1640,7 @@ export class CodexAppServerRuntime implements SidecarRuntime {
     if (!this.config) {
       return null;
     }
-    const { effectiveBaseUrl: _derived, ...requestShape } = this.config;
-    return JSON.stringify(requestShape);
-  }
-
-  /**
-   * Issue 09: resolves the base URL the app-server dials. Providers flagged
-   * `codex_needs_proxy` (or non-official hosts) go through the shared compat
-   * proxy; official OpenAI connects directly. Returns undefined when the
-   * upstream is unset.
-   */
-  private async resolveUpstreamRouting(config: CodexSessionBootstrap): Promise<string | undefined> {
-    const upstream = config.upstreamBaseUrl;
-    if (!upstream) {
-      return undefined;
-    }
-    if (!config.apiKey || !shouldUseCodexChatCompatProxy(upstream, config.codexNeedsProxy)) {
-      return upstream;
-    }
-    let started: { port: number } | null = null;
-    try {
-      started = await proxyManager.start(config.apiKey, upstream, undefined, config.codexNeedsProxy);
-    } catch (error) {
-      throw new Error(
-        `Codex compat 代理启动失败（第三方上游 ${upstream}）: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-    if (!started) {
-      // proxyManager judged the proxy unnecessary (official host) — dial direct.
-      return upstream;
-    }
-    const localUrl = proxyManager.getBaseUrl() ?? `http://127.0.0.1:${started.port}`;
-    process.stderr.write(
-      `[codex-app-server] Using chat-compat proxy upstream=${upstream} local=${localUrl}\n`,
-    );
-    return localUrl;
+    return JSON.stringify(this.config);
   }
 
   /**
@@ -1992,9 +1929,8 @@ function buildAppServerEnv(config: CodexSessionBootstrap): Record<string, string
   if (config.apiKey) {
     env.OPENAI_API_KEY = config.apiKey;
   }
-  // Issue 09: dial the resolved base URL — the local compat proxy listening
-  // URL for codex_needs_proxy providers, otherwise the upstream directly.
-  const baseUrl = config.effectiveBaseUrl ?? config.upstreamBaseUrl;
+  // Codex app-server always dials the upstream Responses endpoint directly.
+  const baseUrl = config.upstreamBaseUrl;
   if (baseUrl) {
     env.OPENAI_BASE_URL = baseUrl;
   }
@@ -2011,10 +1947,10 @@ function buildAppServerEnv(config: CodexSessionBootstrap): Record<string, string
 export const CODEMUX_APP_SERVER_PROVIDER_ID = 'codemux_session';
 
 export function buildAppServerConfigOverrides(
-  config: Pick<CodexSessionBootstrap, 'effectiveBaseUrl' | 'upstreamBaseUrl' | 'mcpServers'>,
+  config: Pick<CodexSessionBootstrap, 'upstreamBaseUrl' | 'mcpServers'>,
 ): string[] {
   const overrides: string[] = [];
-  const baseUrl = config.effectiveBaseUrl ?? config.upstreamBaseUrl;
+  const baseUrl = config.upstreamBaseUrl;
   if (baseUrl) {
     const prefix = `model_providers.${CODEMUX_APP_SERVER_PROVIDER_ID}`;
     overrides.push(

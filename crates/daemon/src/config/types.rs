@@ -273,8 +273,6 @@ pub struct Provider {
     /// 1M 上下文窗口（模型名会追加 [1m]）
     #[serde(default)]
     pub context_1m: Option<bool>,
-    #[serde(default)]
-    pub codex_needs_proxy: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

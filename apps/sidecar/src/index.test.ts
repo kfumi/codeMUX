@@ -97,7 +97,6 @@ describe('sidecar command dispatcher', () => {
       createOpenCodeRuntime: vi.fn(() => createRuntime()),
       createPiRuntime: vi.fn(() => createRuntime()),
       emit,
-      stopProxy: vi.fn().mockResolvedValue(undefined),
       exit: vi.fn(),
     });
 
@@ -141,7 +140,6 @@ describe('sidecar command dispatcher', () => {
       createOpenCodeRuntime: vi.fn(() => opencode),
       createPiRuntime: vi.fn(() => createRuntime()),
       emit,
-      stopProxy: vi.fn().mockResolvedValue(undefined),
       exit: vi.fn(),
     });
 
@@ -185,7 +183,6 @@ describe('sidecar command dispatcher', () => {
       createOpenCodeRuntime: vi.fn(() => opencode),
       createPiRuntime: vi.fn(() => createRuntime()),
       emit,
-      stopProxy: vi.fn().mockResolvedValue(undefined),
       exit: vi.fn(),
     });
 
@@ -221,7 +218,6 @@ describe('sidecar command dispatcher', () => {
       createOpenCodeRuntime: vi.fn(() => createRuntime()),
       createPiRuntime: vi.fn(() => createRuntime()),
       emit,
-      stopProxy: vi.fn().mockResolvedValue(undefined),
       exit: vi.fn(),
     });
 
@@ -261,7 +257,6 @@ describe('sidecar command dispatcher', () => {
       createOpenCodeRuntime: vi.fn(() => opencode),
       createPiRuntime: vi.fn(() => opencode),
       emit,
-      stopProxy: vi.fn().mockResolvedValue(undefined),
       exit: vi.fn(),
     });
 
@@ -308,7 +303,6 @@ describe('sidecar command dispatcher', () => {
       createOpenCodeRuntime: vi.fn(() => opencode),
       createPiRuntime: vi.fn(() => opencode),
       emit,
-      stopProxy: vi.fn().mockResolvedValue(undefined),
       exit: vi.fn(),
     });
 
@@ -371,7 +365,6 @@ describe('sidecar command dispatcher', () => {
       createOpenCodeRuntime: vi.fn(() => failingOpenCode),
       createPiRuntime: vi.fn(() => createRuntime()),
       emit,
-      stopProxy: vi.fn().mockResolvedValue(undefined),
       exit: vi.fn(),
     });
 
@@ -401,7 +394,6 @@ describe('sidecar command dispatcher', () => {
       createOpenCodeRuntime: vi.fn(() => createRuntime()),
       createPiRuntime: vi.fn(() => createRuntime()),
       emit,
-      stopProxy: vi.fn().mockResolvedValue(undefined),
       exit: vi.fn(),
     });
 
@@ -425,7 +417,6 @@ describe('sidecar command dispatcher', () => {
       createOpenCodeRuntime: vi.fn(() => createRuntime()),
       createPiRuntime: vi.fn(() => createRuntime()),
       emit: vi.fn(),
-      stopProxy: vi.fn().mockResolvedValue(undefined),
       exit: vi.fn(),
     });
 
@@ -450,7 +441,6 @@ describe('sidecar command dispatcher', () => {
       createOpenCodeRuntime: vi.fn(() => createRuntime()),
       createPiRuntime: vi.fn(() => createRuntime()),
       emit: vi.fn(),
-      stopProxy: vi.fn().mockResolvedValue(undefined),
       exit: vi.fn(),
     });
 
@@ -479,7 +469,6 @@ describe('sidecar command dispatcher', () => {
       createOpenCodeRuntime: vi.fn(() => createRuntime()),
       createPiRuntime: vi.fn(() => createRuntime()),
       emit,
-      stopProxy: vi.fn().mockResolvedValue(undefined),
       exit: vi.fn(),
     });
 
@@ -500,7 +489,6 @@ describe('sidecar command dispatcher', () => {
       codexRuntime: createRuntime(),
       createOpenCodeRuntime,
       emit: vi.fn(),
-      stopProxy: vi.fn().mockResolvedValue(undefined),
       exit: vi.fn(),
     });
 
@@ -529,7 +517,6 @@ describe('sidecar command dispatcher', () => {
       createOpenCodeRuntime: vi.fn(() => createRuntime()),
       createPiRuntime: vi.fn(() => createRuntime()),
       emit: vi.fn(),
-      stopProxy: vi.fn().mockResolvedValue(undefined),
       exit: vi.fn(),
     });
 
@@ -558,7 +545,6 @@ describe('sidecar command dispatcher', () => {
       createOpenCodeRuntime: vi.fn(() => opencode),
       createPiRuntime: vi.fn(() => opencode),
       emit,
-      stopProxy: vi.fn().mockResolvedValue(undefined),
       exit: vi.fn(),
     });
 
@@ -591,7 +577,6 @@ describe('sidecar command dispatcher', () => {
       codexRuntime: createRuntime(),
       createOpenCodeRuntime,
       emit: vi.fn(),
-      stopProxy: vi.fn().mockResolvedValue(undefined),
       exit: vi.fn(),
     });
 
@@ -614,7 +599,6 @@ describe('sidecar command dispatcher', () => {
       codexRuntime: createRuntime(),
       createOpenCodeRuntime,
       emit,
-      stopProxy: vi.fn().mockResolvedValue(undefined),
       exit: vi.fn(),
     });
 
@@ -661,7 +645,6 @@ describe('sidecar command dispatcher', () => {
       createOpenCodeRuntime: vi.fn(() => opencode),
       createPiRuntime: vi.fn(() => opencode),
       emit,
-      stopProxy: vi.fn().mockResolvedValue(undefined),
       exit: vi.fn(),
     });
 
@@ -679,7 +662,6 @@ describe('sidecar command dispatcher', () => {
   it('shuts down OpenCode even when another agent kind is active', async () => {
     const opencode = createRuntime();
     const claude = createRuntime();
-    const stopProxy = vi.fn().mockResolvedValue(undefined);
     const exit = vi.fn();
     const dispatcher = createSidecarCommandDispatcher({
       claudeRuntime: claude,
@@ -687,7 +669,6 @@ describe('sidecar command dispatcher', () => {
       createOpenCodeRuntime: vi.fn(() => opencode),
       createPiRuntime: vi.fn(() => opencode),
       emit: vi.fn(),
-      stopProxy,
       exit,
     });
 
@@ -696,34 +677,7 @@ describe('sidecar command dispatcher', () => {
     await dispatcher.dispatch({ type: 'shutdown' });
 
     expect(opencode.shutdown).toHaveBeenCalledTimes(1);
-    expect(stopProxy).toHaveBeenCalledTimes(1);
     expect(claude.shutdown).toHaveBeenCalledTimes(1);
-    expect(exit).toHaveBeenCalledWith(0);
-  });
-
-  it('continues cleanup when proxy shutdown fails', async () => {
-    const opencode = createRuntime();
-    const claude = createRuntime();
-    const emit = vi.fn();
-    const exit = vi.fn();
-    const dispatcher = createSidecarCommandDispatcher({
-      claudeRuntime: claude,
-      codexRuntime: createRuntime(),
-      createOpenCodeRuntime: vi.fn(() => opencode),
-      createPiRuntime: vi.fn(() => opencode),
-      emit,
-      stopProxy: vi.fn().mockRejectedValue(new Error('proxy stop failed')),
-      exit,
-    });
-
-    await dispatcher.dispatch({ type: 'ensure_session', agentKind: 'opencode', cwd: 'D:\\workspace', sessionId: 'session-1' });
-    await dispatcher.dispatch({ type: 'shutdown' });
-
-    expect(opencode.shutdown).toHaveBeenCalledTimes(1);
-    expect(emit).toHaveBeenCalledWith({
-      type: 'sidecar_error',
-      error: expect.stringContaining('Failed to stop proxy: Error: proxy stop failed'),
-    });
     expect(exit).toHaveBeenCalledWith(0);
   });
 
@@ -737,7 +691,6 @@ describe('sidecar command dispatcher', () => {
       createOpenCodeRuntime: vi.fn(() => opencode),
       createPiRuntime: vi.fn(() => opencode),
       emit: vi.fn(),
-      stopProxy: vi.fn().mockResolvedValue(undefined),
       exit: vi.fn(),
     });
 
@@ -768,7 +721,6 @@ describe('sidecar command dispatcher', () => {
       codexRuntime: createRuntime(),
       createOpenCodeRuntime,
       emit: vi.fn(),
-      stopProxy: vi.fn().mockResolvedValue(undefined),
       exit: vi.fn(),
     });
 
@@ -803,7 +755,6 @@ describe('sidecar command dispatcher', () => {
       createOpenCodeRuntime: vi.fn(() => createRuntime()),
       createPiRuntime: vi.fn(() => createRuntime()),
       emit,
-      stopProxy: vi.fn().mockResolvedValue(undefined),
       exit: vi.fn(),
     });
 
@@ -836,7 +787,6 @@ describe('sidecar command dispatcher', () => {
       createOpenCodeRuntime: vi.fn(() => createRuntime()),
       createPiRuntime: vi.fn(() => createRuntime()),
       emit,
-      stopProxy: vi.fn().mockResolvedValue(undefined),
       exit: vi.fn(),
     });
 

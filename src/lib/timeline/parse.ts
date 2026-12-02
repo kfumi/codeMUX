@@ -80,8 +80,6 @@ function parseAgentEventUncached(raw: string | Record<string, unknown>): AgentMe
         return { kind: 'done' };
       case 'mcp_status_update':
         return { kind: 'mcp_status', data: { servers: (data as any).servers || {}, status: (data as any).status } };
-      case 'proxy_status':
-        return { kind: 'proxy_status', data: { running: (data as any).running, port: (data as any).port, upstreamBaseUrl: (data as any).upstreamBaseUrl } };
       case 'codex_todo_list':
         return {
           kind: 'todo_list',

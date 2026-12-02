@@ -94,7 +94,6 @@ pub(crate) struct ResolvedRuntimeConfig {
     pub(crate) api_key: Option<String>,
     pub(crate) base_url: Option<String>,
     pub(crate) model: Option<String>,
-    pub(crate) codex_needs_proxy: Option<bool>,
     pub(crate) provider: Option<String>,
     pub(crate) credential_source: Option<String>,
     pub(crate) timeouts: Option<AgentTimeouts>,
@@ -204,7 +203,6 @@ fn resolve_active_runtime_config(
             api_key: None,
             base_url: None,
             model: Some(model),
-            codex_needs_proxy: None,
             provider: Some("opencode".to_string()),
             credential_source: Some("opencode".to_string()),
             timeouts: agent_timeouts(&config, agent_kind),
@@ -222,9 +220,7 @@ fn resolve_active_runtime_config(
         let hint = match agent_kind {
             AgentKind::ClaudeCode => "缺少可用的 Anthropic 端点或 API Key / 默认模型",
             AgentKind::Opencode => "缺少可用的 OpenAI 兼容端点或 API Key / 默认模型",
-            AgentKind::Codex => {
-                "缺少可用的 OpenAI Responses 或 OpenAI 兼容端点 / API Key / 默认模型"
-            }
+            AgentKind::Codex => "缺少可用的 OpenAI Responses 端点 / API Key / 默认模型",
             AgentKind::Pi => "缺少可用的 Anthropic 或 OpenAI 兼容端点 / API Key / 默认模型",
             AgentKind::GeminiCli => "暂不支持 Model Provider 运行时注入",
         };
@@ -398,19 +394,11 @@ fn resolve_active_runtime_config(
         _ => (None, None),
     };
 
-    // Native Responses endpoints are dialed directly by Codex; never route
-    // them through the chat-completions compat proxy.
-    let codex_needs_proxy = match endpoint.protocol {
-        Protocol::OpenaiResponses => Some(false),
-        _ => endpoint.codex_needs_proxy,
-    };
-
     let resolved = ResolvedRuntimeConfig {
         profile_id: provider.id.clone(),
         api_key: Some(api_key),
         base_url: Some(endpoint.base_url.clone()),
         model: Some(model),
-        codex_needs_proxy,
         provider: opencode_provider,
         credential_source,
         timeouts: agent_timeouts(&config, agent_kind),
@@ -1291,7 +1279,6 @@ pub(crate) fn build_ensure_session_command(
     base_url: Option<String>,
     model: Option<String>,
     reasoning_effort: Option<String>,
-    codex_needs_proxy: Option<bool>,
     provider: Option<String>,
     credential_source: Option<String>,
     runtime_generation: Option<u64>,
@@ -1393,9 +1380,6 @@ pub(crate) fn build_ensure_session_command(
     }
     if let Some(effort) = reasoning_effort {
         cmd["reasoningEffort"] = serde_json::Value::String(effort);
-    }
-    if let Some(needs_proxy) = codex_needs_proxy {
-        cmd["codexNeedsProxy"] = serde_json::Value::Bool(needs_proxy);
     }
     if let Some(timeouts) = timeouts {
         cmd["timeouts"] = serde_json::to_value(timeouts)
@@ -1735,7 +1719,6 @@ pub async fn ensure_agent_session_for_companion(
         runtime_config.base_url,
         runtime_config.model,
         reasoning_effort,
-        runtime_config.codex_needs_proxy,
         runtime_config.provider,
         runtime_config.credential_source,
         runtime_generation,
@@ -1941,7 +1924,6 @@ pub async fn start_agent_session_core(
             runtime_config.base_url,
             runtime_config.model,
             reasoning_effort,
-            runtime_config.codex_needs_proxy,
             runtime_config.provider,
             runtime_config.credential_source,
             runtime_generation,
@@ -2068,7 +2050,6 @@ mod tests {
         api_key: &str,
         default_model: &str,
         models: &[&str],
-        codex_needs_proxy: Option<bool>,
     ) -> crate::model_providers::ModelProvider {
         crate::model_providers::ModelProvider {
             id: id.to_string(),
@@ -2080,7 +2061,6 @@ mod tests {
                 protocol,
                 base_url: base_url.to_string(),
                 api_key_override: None,
-                codex_needs_proxy,
             }],
             models: models
                 .iter()
@@ -2341,12 +2321,11 @@ mod tests {
         let mut config = crate::config::types::AppConfig::default();
         config.model_providers.push(test_model_provider(
             "codex-provider",
-            crate::model_providers::Protocol::OpenaiCompatible,
+            crate::model_providers::Protocol::OpenaiResponses,
             "https://provider.example/v1",
             "internal-secret",
             "gpt-test",
             &["gpt-first", "gpt-test"],
-            Some(true),
         ));
         config.active_provider_id = Some("codex-provider".to_string());
         let state = crate::AppState {
@@ -2365,7 +2344,6 @@ mod tests {
             Some("https://provider.example/v1")
         );
         assert_eq!(resolved.model.as_deref(), Some("gpt-test"));
-        assert_eq!(resolved.codex_needs_proxy, Some(true));
         let snapshot: String = state
             .db
             .lock()
@@ -2380,7 +2358,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_prefers_responses_endpoint_and_dials_direct() {
+    fn codex_dials_responses_endpoint_directly() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::db::schema::initialize_database(&conn).unwrap();
         conn.execute(
@@ -2396,7 +2374,6 @@ mod tests {
             "internal-secret",
             "gpt-test",
             &["gpt-test"],
-            Some(true),
         );
         provider
             .endpoints
@@ -2404,9 +2381,6 @@ mod tests {
                 protocol: crate::model_providers::Protocol::OpenaiResponses,
                 base_url: "https://provider.example/api/v1".to_string(),
                 api_key_override: None,
-                // Even a stray true flag must not route a native Responses
-                // endpoint through the chat-completions compat proxy.
-                codex_needs_proxy: Some(true),
             });
         config.model_providers.push(provider);
         config.active_provider_id = Some("responses-provider".to_string());
@@ -2423,7 +2397,6 @@ mod tests {
             resolved.base_url.as_deref(),
             Some("https://provider.example/api/v1")
         );
-        assert_eq!(resolved.codex_needs_proxy, Some(false));
     }
 
     #[test]
@@ -2443,7 +2416,6 @@ mod tests {
             "internal-secret",
             "gpt-test",
             &["gpt-test"],
-            Some(true),
         );
         provider
             .endpoints
@@ -2451,7 +2423,6 @@ mod tests {
                 protocol: crate::model_providers::Protocol::OpenaiResponses,
                 base_url: "https://provider.example/api/v1".to_string(),
                 api_key_override: None,
-                codex_needs_proxy: Some(false),
             });
         provider.opencode_provider_key = Some("codemux-openai".to_string());
         config.model_providers.push(provider);
@@ -2469,7 +2440,6 @@ mod tests {
             resolved.base_url.as_deref(),
             Some("https://provider.example/v1")
         );
-        assert_eq!(resolved.codex_needs_proxy, Some(true));
         assert_eq!(resolved.provider.as_deref(), Some("codemux-openai"));
         assert_eq!(resolved.credential_source.as_deref(), Some("codemux"));
     }
@@ -2501,7 +2471,6 @@ mod tests {
             "internal-secret",
             "gpt-test",
             &["gpt-test"],
-            Some(true),
         );
         provider.opencode_provider_key = Some("codemux-openai".to_string());
         config.model_providers.push(provider);
@@ -2522,7 +2491,6 @@ mod tests {
         assert!(resolved.api_key.is_none());
         assert!(resolved.base_url.is_none());
         assert!(resolved.model_limits.is_none());
-        assert_eq!(resolved.codex_needs_proxy, None);
     }
 
     #[test]
@@ -2577,12 +2545,11 @@ mod tests {
 
         let mut provider = test_model_provider(
             "codex-provider",
-            crate::model_providers::Protocol::OpenaiCompatible,
+            crate::model_providers::Protocol::OpenaiResponses,
             "https://provider.example/v1",
             "internal-secret",
             "gpt-5.6-luna",
             &["gpt-5.6-luna"],
-            Some(true),
         );
         provider.models[0].input_modalities = Some(vec!["text".to_string(), "image".to_string()]);
 
@@ -2630,7 +2597,6 @@ mod tests {
             "internal-secret",
             "glm-4.7-flash",
             &["glm-4.7-flash"],
-            Some(true),
         );
         provider.models[0].input_modalities = Some(vec!["text".to_string(), "image".to_string()]);
 
@@ -2682,7 +2648,6 @@ mod tests {
             "internal-secret",
             "glm-5.3-flash",
             &["glm-5.3-flash"],
-            Some(false),
         );
         provider.models[0].input_modalities = Some(vec!["text".to_string(), "image".to_string()]);
         provider.models[0].thinking_levels = Some(vec![
@@ -2741,7 +2706,6 @@ mod tests {
             "internal-secret",
             "glm-5.3-flash",
             &["glm-5.3-flash"],
-            Some(false),
         );
 
         let mut config = crate::config::types::AppConfig::default();
@@ -2789,7 +2753,6 @@ mod tests {
             "internal-secret",
             "glm-5.3-flash",
             &["glm-5.3-flash"],
-            Some(false),
         );
         provider.models[0].thinking_levels = Some(Vec::new());
 
@@ -2888,12 +2851,11 @@ mod tests {
         let mut config = crate::config::types::AppConfig::default();
         config.model_providers.push(test_model_provider(
             "codex-provider",
-            crate::model_providers::Protocol::OpenaiCompatible,
+            crate::model_providers::Protocol::OpenaiResponses,
             "https://provider.example/v1",
             "internal-secret",
             "gpt-first",
             &["gpt-first", "gpt-test"],
-            Some(true),
         ));
         let state = crate::AppState {
             db: std::sync::Mutex::new(conn),
@@ -2953,7 +2915,6 @@ mod tests {
             Some("https://provider.example/v1".to_string()),
             Some("glm-4.7-flash".to_string()),
             None,
-            None,
             Some("codemux-openai".to_string()),
             Some("codemux".to_string()),
             Some(1),
@@ -2975,7 +2936,6 @@ mod tests {
             "D:/workspace/demo".to_string(),
             Some("secret-key".to_string()),
             Some("https://provider.example/v1".to_string()),
-            None,
             None,
             None,
             Some("codemux-openai".to_string()),
@@ -3044,7 +3004,6 @@ mod tests {
             Some("https://provider.example/v1".to_string()),
             Some("anthropic/glm-5.3-flash".to_string()),
             None,
-            None,
             Some("anthropic".to_string()),
             Some("codemux".to_string()),
             None,
@@ -3109,7 +3068,6 @@ mod tests {
                 Some("secret-key".to_string()),
                 Some("https://provider.example/v1".to_string()),
                 Some("anthropic/glm-5.3-flash".to_string()),
-                None,
                 None,
                 Some("anthropic".to_string()),
                 Some("codemux".to_string()),
@@ -3210,7 +3168,6 @@ mod tests {
             None,
             None,
             None,
-            None,
             Some(timeouts),
             None,
         )
@@ -3225,7 +3182,6 @@ mod tests {
             "session-timeouts",
             "claude_code",
             "D:/workspace/demo".to_string(),
-            None,
             None,
             None,
             None,
@@ -3261,7 +3217,6 @@ mod tests {
             "session-missing-runtime",
             "claude_code",
             "D:/workspace/demo".to_string(),
-            None,
             None,
             None,
             None,

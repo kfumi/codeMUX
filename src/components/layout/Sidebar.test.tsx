@@ -26,10 +26,6 @@ vi.mock('../../stores/projectStore', () => ({
   useProjectStore: (selector: (state: { fetchProjects: () => void }) => unknown) =>
     selector({ fetchProjects: () => {} }),
 }));
-vi.mock('../../stores/settingsStore', () => ({
-  useSettingsStore: (selector: (state: { proxyRunning: boolean; proxyUrl: string | null }) => unknown) =>
-    selector({ proxyRunning: false, proxyUrl: null }),
-}));
 vi.mock('../../stores/workTaskStore', () => ({
   useWorkTaskStore: Object.assign(
     (selector: (state: { tasks: unknown[] }) => unknown) => selector({ tasks: [] }),
@@ -100,12 +96,14 @@ describe('Sidebar 的键位提示', () => {
     }
   });
 
-  it('页脚带回 Proxy 状态与移动伴侣，与设置排在同一条', () => {
+  it('页脚左侧是移动伴侣，设置靠右，不再有 Proxy 状态', () => {
     const { container } = renderSidebar();
 
-    expect(screen.getByRole('status').getAttribute('aria-label')).toBe('Proxy 未运行');
-    expect(screen.getByRole('button', { name: '移动伴侣' })).toBeTruthy();
-    // 页脚自己一条上边框，把常驻状态与上方的会话树分开。
+    const companion = screen.getByRole('button', { name: '移动伴侣' });
+    expect(companion.textContent).toContain('移动伴侣');
+    expect(rowButton('设置')).toBeTruthy();
+    expect(screen.queryByRole('status')).toBeNull();
+    // 页脚自己一条上边框，把常驻入口与上方的会话树分开。
     expect(container.querySelectorAll('.border-t').length).toBeGreaterThan(0);
   });
 });

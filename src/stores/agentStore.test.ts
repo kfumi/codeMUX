@@ -302,9 +302,6 @@ describe('agent store Codex history loading', () => {
       },
       isLoading: false,
       error: null,
-      proxyRunning: false,
-      proxyUrl: null,
-      proxyToggling: false,
     });
 
     startSessionMock.mockImplementation(async (sessionId, _prompt, _cwd, onEvent) => {
@@ -896,43 +893,6 @@ describe('agent store Codex history loading', () => {
     expect(useAgentStore.getState().isRunning[session.id]).toBe(false);
     expect(useAgentStore.getState().streamingText[session.id]).toBe('');
     expect(useAgentStore.getState().streamingEstimatedOutputTokens[session.id]).toBe(0);
-  });
-
-  it('proxy_status updates the settings indicator without entering the timeline', async () => {
-    const session = await primeSession('codex');
-    sessionHandlers.clear();
-    vi.mocked(daemonFacade.session.isTurnActive).mockResolvedValue(true);
-
-    expect(await useAgentStore.getState().attachLiveSession(session.id)).toBe(true);
-
-    sessionHandlers.get(session.id)?.(JSON.stringify({
-      type: 'proxy_status',
-      session_id: session.id,
-      running: true,
-      port: 15722,
-      upstreamBaseUrl: 'https://gateway.example.com/v1',
-    }));
-
-    await vi.waitFor(() => {
-      expect(useSettingsStore.getState().proxyRunning).toBe(true);
-    });
-    expect(useSettingsStore.getState().proxyUrl).toBe('http://127.0.0.1:15722');
-    expect(
-      (useAgentStore.getState().events[session.id] ?? []).some((entry) => entry.kind === 'proxy_status'),
-    ).toBe(false);
-
-    sessionHandlers.get(session.id)?.(JSON.stringify({
-      type: 'proxy_status',
-      session_id: session.id,
-      running: false,
-      port: null,
-      upstreamBaseUrl: null,
-    }));
-
-    await vi.waitFor(() => {
-      expect(useSettingsStore.getState().proxyRunning).toBe(false);
-    });
-    expect(useSettingsStore.getState().proxyUrl).toBeNull();
   });
 
   it('attachLiveSession is a no-op when the daemon turn is not active', async () => {

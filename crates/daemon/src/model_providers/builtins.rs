@@ -12,9 +12,6 @@ pub struct BuiltinProviderTemplate {
     pub opencode_provider_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opencode_npm: Option<String>,
-    /// When true, Codex should route openai_compatible traffic through the chat-compat proxy.
-    #[serde(default)]
-    pub default_codex_needs_proxy: bool,
 }
 
 fn model(id: &str, name: &str, input_modalities: Option<Vec<&str>>) -> ProviderModel {
@@ -33,16 +30,11 @@ fn model(id: &str, name: &str, input_modalities: Option<Vec<&str>>) -> ProviderM
     }
 }
 
-fn endpoint(
-    protocol: Protocol,
-    base_url: &str,
-    codex_needs_proxy: Option<bool>,
-) -> ProtocolEndpoint {
+fn endpoint(protocol: Protocol, base_url: &str) -> ProtocolEndpoint {
     ProtocolEndpoint {
         protocol,
         base_url: base_url.to_string(),
         api_key_override: None,
-        codex_needs_proxy,
     }
 }
 
@@ -51,11 +43,7 @@ pub fn builtin_templates() -> Vec<BuiltinProviderTemplate> {
         BuiltinProviderTemplate {
             id: "anthropic".to_string(),
             name: "Anthropic".to_string(),
-            endpoints: vec![endpoint(
-                Protocol::Anthropic,
-                "https://api.anthropic.com",
-                None,
-            )],
+            endpoints: vec![endpoint(Protocol::Anthropic, "https://api.anthropic.com")],
             models: vec![
                 model(
                     "claude-sonnet-4-20250514",
@@ -71,22 +59,13 @@ pub fn builtin_templates() -> Vec<BuiltinProviderTemplate> {
             default_model: "claude-sonnet-4-20250514".to_string(),
             opencode_provider_key: None,
             opencode_npm: None,
-            default_codex_needs_proxy: false,
         },
         BuiltinProviderTemplate {
             id: "openai".to_string(),
             name: "OpenAI".to_string(),
             endpoints: vec![
-                endpoint(
-                    Protocol::OpenaiCompatible,
-                    "https://api.openai.com/v1",
-                    Some(false),
-                ),
-                endpoint(
-                    Protocol::OpenaiResponses,
-                    "https://api.openai.com/v1",
-                    Some(false),
-                ),
+                endpoint(Protocol::OpenaiCompatible, "https://api.openai.com/v1"),
+                endpoint(Protocol::OpenaiResponses, "https://api.openai.com/v1"),
             ],
             models: vec![
                 model("gpt-5", "GPT-5", Some(vec!["text", "image"])),
@@ -95,27 +74,14 @@ pub fn builtin_templates() -> Vec<BuiltinProviderTemplate> {
             default_model: "gpt-5".to_string(),
             opencode_provider_key: Some("openai".to_string()),
             opencode_npm: None,
-            default_codex_needs_proxy: false,
         },
         BuiltinProviderTemplate {
             id: "deepseek".to_string(),
             name: "DeepSeek".to_string(),
             endpoints: vec![
-                endpoint(
-                    Protocol::Anthropic,
-                    "https://api.deepseek.com/anthropic",
-                    None,
-                ),
-                endpoint(
-                    Protocol::OpenaiCompatible,
-                    "https://api.deepseek.com",
-                    Some(false),
-                ),
-                endpoint(
-                    Protocol::OpenaiResponses,
-                    "https://api.deepseek.com",
-                    Some(false),
-                ),
+                endpoint(Protocol::Anthropic, "https://api.deepseek.com/anthropic"),
+                endpoint(Protocol::OpenaiCompatible, "https://api.deepseek.com"),
+                endpoint(Protocol::OpenaiResponses, "https://api.deepseek.com"),
             ],
             models: vec![
                 model("deepseek-v4-flash", "DeepSeek V4 Flash", Some(vec!["text"])),
@@ -124,23 +90,14 @@ pub fn builtin_templates() -> Vec<BuiltinProviderTemplate> {
             default_model: "deepseek-v4-flash".to_string(),
             opencode_provider_key: Some("deepseek".to_string()),
             opencode_npm: Some("@ai-sdk/openai-compatible".to_string()),
-            default_codex_needs_proxy: false,
         },
         BuiltinProviderTemplate {
             id: "openrouter".to_string(),
             name: "OpenRouter".to_string(),
             endpoints: vec![
-                endpoint(Protocol::Anthropic, "https://openrouter.ai/api/v1", None),
-                endpoint(
-                    Protocol::OpenaiCompatible,
-                    "https://openrouter.ai/api/v1",
-                    Some(false),
-                ),
-                endpoint(
-                    Protocol::OpenaiResponses,
-                    "https://openrouter.ai/api/v1",
-                    Some(false),
-                ),
+                endpoint(Protocol::Anthropic, "https://openrouter.ai/api/v1"),
+                endpoint(Protocol::OpenaiCompatible, "https://openrouter.ai/api/v1"),
+                endpoint(Protocol::OpenaiResponses, "https://openrouter.ai/api/v1"),
             ],
             models: vec![
                 model(
@@ -153,18 +110,13 @@ pub fn builtin_templates() -> Vec<BuiltinProviderTemplate> {
             default_model: "anthropic/claude-sonnet-4".to_string(),
             opencode_provider_key: Some("openrouter".to_string()),
             opencode_npm: Some("@ai-sdk/openai-compatible".to_string()),
-            default_codex_needs_proxy: false,
         },
         BuiltinProviderTemplate {
             id: "siliconflow".to_string(),
             name: "硅基流动".to_string(),
             endpoints: vec![
-                endpoint(Protocol::Anthropic, "https://api.siliconflow.cn/v1", None),
-                endpoint(
-                    Protocol::OpenaiCompatible,
-                    "https://api.siliconflow.cn/v1",
-                    Some(true),
-                ),
+                endpoint(Protocol::Anthropic, "https://api.siliconflow.cn/v1"),
+                endpoint(Protocol::OpenaiCompatible, "https://api.siliconflow.cn/v1"),
             ],
             models: vec![
                 model(
@@ -177,7 +129,6 @@ pub fn builtin_templates() -> Vec<BuiltinProviderTemplate> {
             default_model: "deepseek-ai/DeepSeek-V3".to_string(),
             opencode_provider_key: Some("siliconflow".to_string()),
             opencode_npm: Some("@ai-sdk/openai-compatible".to_string()),
-            default_codex_needs_proxy: true,
         },
         BuiltinProviderTemplate {
             id: "zhipu".to_string(),
@@ -186,12 +137,10 @@ pub fn builtin_templates() -> Vec<BuiltinProviderTemplate> {
                 endpoint(
                     Protocol::Anthropic,
                     "https://open.bigmodel.cn/api/anthropic",
-                    None,
                 ),
                 endpoint(
                     Protocol::OpenaiCompatible,
                     "https://open.bigmodel.cn/api/paas/v4",
-                    Some(true),
                 ),
             ],
             models: vec![
@@ -201,27 +150,14 @@ pub fn builtin_templates() -> Vec<BuiltinProviderTemplate> {
             default_model: "glm-4.7".to_string(),
             opencode_provider_key: Some("zhipu".to_string()),
             opencode_npm: Some("@ai-sdk/openai-compatible".to_string()),
-            default_codex_needs_proxy: true,
         },
         BuiltinProviderTemplate {
             id: "moonshot".to_string(),
             name: "月之暗面".to_string(),
             endpoints: vec![
-                endpoint(
-                    Protocol::Anthropic,
-                    "https://api.moonshot.cn/anthropic",
-                    None,
-                ),
-                endpoint(
-                    Protocol::OpenaiCompatible,
-                    "https://api.moonshot.cn/v1",
-                    Some(false),
-                ),
-                endpoint(
-                    Protocol::OpenaiResponses,
-                    "https://api.moonshot.cn/v1",
-                    Some(false),
-                ),
+                endpoint(Protocol::Anthropic, "https://api.moonshot.cn/anthropic"),
+                endpoint(Protocol::OpenaiCompatible, "https://api.moonshot.cn/v1"),
+                endpoint(Protocol::OpenaiResponses, "https://api.moonshot.cn/v1"),
             ],
             models: vec![
                 model("kimi-k2.6", "Kimi K2.6", Some(vec!["text"])),
@@ -230,27 +166,14 @@ pub fn builtin_templates() -> Vec<BuiltinProviderTemplate> {
             default_model: "kimi-k2.6".to_string(),
             opencode_provider_key: Some("moonshot".to_string()),
             opencode_npm: Some("@ai-sdk/openai-compatible".to_string()),
-            default_codex_needs_proxy: false,
         },
         BuiltinProviderTemplate {
             id: "mimo".to_string(),
             name: "Xiaomi MiMo".to_string(),
             endpoints: vec![
-                endpoint(
-                    Protocol::Anthropic,
-                    "https://api.xiaomimimo.com/anthropic",
-                    None,
-                ),
-                endpoint(
-                    Protocol::OpenaiCompatible,
-                    "https://api.xiaomimimo.com/v1",
-                    Some(false),
-                ),
-                endpoint(
-                    Protocol::OpenaiResponses,
-                    "https://api.xiaomimimo.com/v1",
-                    Some(false),
-                ),
+                endpoint(Protocol::Anthropic, "https://api.xiaomimimo.com/anthropic"),
+                endpoint(Protocol::OpenaiCompatible, "https://api.xiaomimimo.com/v1"),
+                endpoint(Protocol::OpenaiResponses, "https://api.xiaomimimo.com/v1"),
             ],
             models: vec![
                 model("mimo-m2.5", "MiMo V2.5", Some(vec!["text"])),
@@ -264,23 +187,14 @@ pub fn builtin_templates() -> Vec<BuiltinProviderTemplate> {
             default_model: "mimo-m2.5".to_string(),
             opencode_provider_key: Some("mimo".to_string()),
             opencode_npm: Some("@ai-sdk/openai-compatible".to_string()),
-            default_codex_needs_proxy: false,
         },
         BuiltinProviderTemplate {
             id: "opencode-go".to_string(),
             name: "OpenCode Go".to_string(),
             endpoints: vec![
-                endpoint(Protocol::Anthropic, "https://opencode.ai/zen/go/v1", None),
-                endpoint(
-                    Protocol::OpenaiCompatible,
-                    "https://opencode.ai/zen/go/v1",
-                    Some(false),
-                ),
-                endpoint(
-                    Protocol::OpenaiResponses,
-                    "https://opencode.ai/zen/go/v1",
-                    Some(false),
-                ),
+                endpoint(Protocol::Anthropic, "https://opencode.ai/zen/go/v1"),
+                endpoint(Protocol::OpenaiCompatible, "https://opencode.ai/zen/go/v1"),
+                endpoint(Protocol::OpenaiResponses, "https://opencode.ai/zen/go/v1"),
             ],
             models: vec![
                 model("deepseek-v4-flash", "DeepSeek V4 Flash", Some(vec!["text"])),
@@ -290,7 +204,6 @@ pub fn builtin_templates() -> Vec<BuiltinProviderTemplate> {
             default_model: "deepseek-v4-flash".to_string(),
             opencode_provider_key: Some("opencode-go".to_string()),
             opencode_npm: Some("@ai-sdk/openai-compatible".to_string()),
-            default_codex_needs_proxy: false,
         },
         BuiltinProviderTemplate {
             id: "amd-gpu-cloud".to_string(),
@@ -299,12 +212,10 @@ pub fn builtin_templates() -> Vec<BuiltinProviderTemplate> {
                 endpoint(
                     Protocol::Anthropic,
                     "https://developer.amd.com.cn/radeon/api/v1",
-                    None,
                 ),
                 endpoint(
                     Protocol::OpenaiCompatible,
                     "https://developer.amd.com.cn/radeon/api/v1",
-                    Some(true),
                 ),
             ],
             models: vec![model(
@@ -315,7 +226,6 @@ pub fn builtin_templates() -> Vec<BuiltinProviderTemplate> {
             default_model: "deepseek-v4-flash".to_string(),
             opencode_provider_key: None,
             opencode_npm: None,
-            default_codex_needs_proxy: true,
         },
     ]
 }
@@ -330,18 +240,7 @@ pub fn instantiate_template(
         .find(|item| item.id == template_id)
         .ok_or_else(|| format!("未知的内置供应商模板: {template_id}"))?;
 
-    let endpoints = template
-        .endpoints
-        .into_iter()
-        .map(|mut endpoint| {
-            if endpoint.protocol == Protocol::OpenaiCompatible
-                && endpoint.codex_needs_proxy.is_none()
-            {
-                endpoint.codex_needs_proxy = Some(template.default_codex_needs_proxy);
-            }
-            endpoint
-        })
-        .collect();
+    let endpoints = template.endpoints;
 
     Ok(ModelProvider {
         id: provider_id,
@@ -396,7 +295,7 @@ mod tests {
     }
 
     #[test]
-    fn deepseek_codex_endpoint_defaults_to_direct_responses() {
+    fn deepseek_exposes_direct_responses_endpoint() {
         let template = builtin_templates()
             .into_iter()
             .find(|item| item.id == "deepseek")
@@ -408,16 +307,6 @@ mod tests {
             .find(|item| item.protocol == Protocol::OpenaiResponses)
             .unwrap();
         assert_eq!(responses.base_url, "https://api.deepseek.com");
-        assert_eq!(responses.codex_needs_proxy, Some(false));
-
-        let endpoint = template
-            .endpoints
-            .iter()
-            .find(|item| item.protocol == Protocol::OpenaiCompatible)
-            .unwrap();
-
-        assert_eq!(endpoint.codex_needs_proxy, Some(false));
-        assert!(!template.default_codex_needs_proxy);
     }
 
     #[test]
@@ -443,7 +332,7 @@ mod tests {
     }
 
     #[test]
-    fn zhipu_template_exposes_anthropic_endpoint_without_default_responses() {
+    fn zhipu_template_requires_responses_for_codex() {
         let template = builtin_templates()
             .into_iter()
             .find(|item| item.id == "zhipu")
@@ -472,28 +361,19 @@ mod tests {
         let default_model = template.default_model.clone();
 
         let provider = instantiate_template("zhipu", "id-zhipu".to_string()).unwrap();
-        assert!(is_provider_usable(
-            &{
-                let mut enabled = provider;
-                enabled.enabled = true;
-                enabled.api_key = "sk-test".to_string();
-                enabled.models = models.clone();
-                enabled.default_model = default_model.clone();
-                enabled
-            },
-            AgentKind::Codex
-        ));
-        assert!(is_provider_usable(
-            &{
-                let mut enabled = instantiate_template("zhipu", "id-zhipu-2".to_string()).unwrap();
-                enabled.enabled = true;
-                enabled.api_key = "sk-test".to_string();
-                enabled.models = models;
-                enabled.default_model = default_model;
-                enabled
-            },
-            AgentKind::ClaudeCode
-        ));
+        let mut enabled = provider;
+        enabled.enabled = true;
+        enabled.api_key = "sk-test".to_string();
+        enabled.models = models.clone();
+        enabled.default_model = default_model.clone();
+        assert!(!is_provider_usable(&enabled, AgentKind::Codex));
+
+        let mut claude = instantiate_template("zhipu", "id-zhipu-2".to_string()).unwrap();
+        claude.enabled = true;
+        claude.api_key = "sk-test".to_string();
+        claude.models = models;
+        claude.default_model = default_model;
+        assert!(is_provider_usable(&claude, AgentKind::ClaudeCode));
     }
 
     #[test]
@@ -512,35 +392,9 @@ mod tests {
                 .map(|item| item.base_url.as_str()),
             Some("https://developer.amd.com.cn/radeon/api/v1")
         );
-        assert_eq!(
-            template
-                .endpoints
-                .iter()
-                .find(|item| item.protocol == Protocol::OpenaiCompatible)
-                .map(|item| item.codex_needs_proxy),
-            Some(Some(true))
-        );
         assert!(!template
             .endpoints
             .iter()
             .any(|item| item.protocol == Protocol::OpenaiResponses));
-        assert!(template.default_codex_needs_proxy);
-    }
-
-    #[test]
-    fn mimo_and_opencode_go_default_to_direct_codex_routing() {
-        for template_id in ["mimo", "opencode-go"] {
-            let template = builtin_templates()
-                .into_iter()
-                .find(|item| item.id == template_id)
-                .unwrap();
-            let chat = template
-                .endpoints
-                .iter()
-                .find(|item| item.protocol == Protocol::OpenaiCompatible)
-                .unwrap();
-            assert_eq!(chat.codex_needs_proxy, Some(false), "{template_id}");
-            assert!(!template.default_codex_needs_proxy, "{template_id}");
-        }
     }
 }

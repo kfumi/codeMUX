@@ -289,7 +289,7 @@ function rendersNoRow(event: AgentMessage | undefined): boolean {
   }
   // 其余 kind 走白名单：转换分派只为 `ask_user_question` 与 `visibleEventKinds` 里的系统
   // 事件产出消息行。`file_snapshot`、`todo_list`、`permission`、`system`、`ready`、`done`、
-  // `mcp_status`、`proxy_status`、`resume_failed` 等一律不画行——尤其 `file_snapshot`，
+  // `mcp_status`、`resume_failed` 等一律不画行——尤其 `file_snapshot`，
   // Claude Code 每次文件修改后都会发一个，把它当行会把每个编辑工具都切成独立小段
   // （真实会话实测：108 步的回合被切成 15 段、每两步一个组头）。
   return event.kind !== 'ask_user_question'

@@ -3,7 +3,6 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
-  CircleDot,
   Download,
   Loader2,
   RefreshCw,
@@ -113,8 +112,6 @@ export function AgentSettingsPanel() {
   const getDefaultAgentKind = useSettingsStore((state) => state.getDefaultAgentKind);
   const setDefaultAgentKind = useSettingsStore((state) => state.setDefaultAgentKind);
   const updateAgentConfig = useSettingsStore((state) => state.updateAgentConfig);
-  const proxyRunning = useSettingsStore((state) => state.proxyRunning);
-  const proxyUrl = useSettingsStore((state) => state.proxyUrl);
 
   const selectedKind = config?.agent_defaults.default_agent_kind ?? getDefaultAgentKind();
 
@@ -289,8 +286,6 @@ export function AgentSettingsPanel() {
         onChange={handleClaudePermissionChange}
       />
 
-      <ProxyRouteSection proxyRunning={proxyRunning} proxyUrl={proxyUrl} />
-
       <AgentUpgradeConfirmDialog
         open={confirmDialogOpen}
         report={pendingUpgrade?.report ?? null}
@@ -305,15 +300,13 @@ export function AgentSettingsPanel() {
  * 智能体与 Runtime 合并页使用的偏好设置区。
  *
  * 全局 CLI 的检测与托管 Runtime 管理由 RuntimeSettingsPanel 负责，
- * 这里仅保留会话真正使用的默认引擎、权限和代理配置。
+ * 这里仅保留会话真正使用的默认引擎与权限配置。
  */
 export function AgentPreferencesPanel() {
   const config = useSettingsStore((state) => state.config);
   const getDefaultAgentKind = useSettingsStore((state) => state.getDefaultAgentKind);
   const setDefaultAgentKind = useSettingsStore((state) => state.setDefaultAgentKind);
   const updateAgentConfig = useSettingsStore((state) => state.updateAgentConfig);
-  const proxyRunning = useSettingsStore((state) => state.proxyRunning);
-  const proxyUrl = useSettingsStore((state) => state.proxyUrl);
   const selectedKind = config?.agent_defaults.default_agent_kind ?? getDefaultAgentKind();
   const claudePermissionMode: ClaudePermissionMode =
     config?.agent_configs.claude_code.permission_config?.permissionMode ?? 'default';
@@ -380,7 +373,6 @@ export function AgentPreferencesPanel() {
         piExecutionMode={piExecutionMode}
         onPiPermissionChange={handlePiPermissionChange}
       />
-      <ProxyRouteSection proxyRunning={proxyRunning} proxyUrl={proxyUrl} />
     </div>
   );
 }
@@ -1048,55 +1040,6 @@ function RuntimeInfoRow({ label, value, mono, empty, indicator }: RuntimeInfoRow
         </TooltipHint>
       </div>
     </div>
-  );
-}
-
-/* ----------------------------- 本地代理路由区 ----------------------------- */
-
-interface ProxyRouteSectionProps {
-  proxyRunning: boolean;
-  proxyUrl: string | null;
-}
-
-function ProxyRouteSection({ proxyRunning, proxyUrl }: ProxyRouteSectionProps) {
-  return (
-    <section className="space-y-3">
-      <div className="space-y-1">
-        <h3 className="text-sm font-semibold text-foreground">本地代理路由</h3>
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          为 Codex 等智能体提供本地兼容代理，随会话启动自动管理
-        </p>
-      </div>
-      <div className="rounded-2xl border border-border/45 bg-muted/15 p-4">
-        <div className="flex items-center justify-between">
-          <div className="space-y-1">
-            <h4 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-              {proxyRunning ? (
-                <CircleDot className="h-4 w-4 text-[hsl(var(--success-vivid))]" />
-              ) : (
-                <CircleDot className="h-4 w-4 text-muted-foreground" />
-              )}
-              {proxyRunning ? '运行中' : '按需启动'}
-            </h4>
-            <p className="text-xs leading-5 text-muted-foreground">
-              {proxyRunning
-                ? <>地址 · <span className="font-mono">{proxyUrl || '等待地址...'}</span></>
-                : '由档案配置在启动 Codex 会话时自动管理。'}
-            </p>
-          </div>
-          <span
-            className={cn(
-              'rounded-full border px-3 py-1.5 text-xs font-medium',
-              proxyRunning
-                ? 'border-[hsl(var(--success)/0.28)] bg-[hsl(var(--success)/0.08)] text-[hsl(var(--success))]'
-                : 'border-border/55 bg-muted/35 text-muted-foreground',
-            )}
-          >
-            {proxyRunning ? '自动运行' : '按需启动'}
-          </span>
-        </div>
-      </div>
-    </section>
   );
 }
 

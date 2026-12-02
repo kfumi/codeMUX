@@ -65,7 +65,6 @@ describe('AddProviderDialog', () => {
       (endpoint) => endpoint.protocol === 'openai_responses',
     );
     expect(responses?.base_url).toBe('https://open.bigmodel.cn/api/v1');
-    expect(responses?.codex_needs_proxy).toBe(false);
   });
 
   it('accepts a responses-only custom provider', async () => {

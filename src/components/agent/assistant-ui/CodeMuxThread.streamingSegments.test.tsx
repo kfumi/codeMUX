@@ -153,9 +153,6 @@ describe('CodeMuxThread multi-segment streaming visibility', () => {
       },
       isLoading: false,
       error: null,
-      proxyRunning: false,
-      proxyUrl: null,
-      proxyToggling: false,
     } as never);
   });
 

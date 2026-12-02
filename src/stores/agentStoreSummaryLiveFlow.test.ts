@@ -194,9 +194,6 @@ describe('session summary live attach (bridge + store integration)', () => {
       },
       isLoading: false,
       error: null,
-      proxyRunning: false,
-      proxyUrl: null,
-      proxyToggling: false,
     });
   });
 

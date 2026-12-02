@@ -39,24 +39,6 @@ export function buildMcpInstructions(): undefined {
   return undefined;
 }
 
-export function shouldUseCodexChatCompatProxy(baseUrl?: string | null, explicitNeedsProxy?: boolean): boolean {
-  if (explicitNeedsProxy !== undefined) {
-    return explicitNeedsProxy;
-  }
-
-  if (!baseUrl) {
-    return false;
-  }
-
-  try {
-    const parsed = new URL(baseUrl);
-    const normalizedHost = parsed.host.toLowerCase();
-    return normalizedHost !== 'api.openai.com' && normalizedHost !== 'api.deepseek.com';
-  } catch {
-    return true;
-  }
-}
-
 /**
  * Windows sandbox 兼容：过滤 PATH 中的 WindowsApps 目录，避免 Codex 子进程
  * 命中商店版 python/node shim 导致沙箱探测失败。

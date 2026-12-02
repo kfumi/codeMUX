@@ -505,6 +505,25 @@ describe('MainLayout', () => {
     expect(sidebar.style.width).toBe('340px');
   });
 
+  it('snaps the sidebar to the recommended width on double-click without animating', () => {
+    render(
+      <MainLayout sidebar={<div>sidebar</div>}>
+        <div>content</div>
+      </MainLayout>,
+    );
+
+    const sidebar = document.querySelector('aside') as HTMLElement;
+    const handle = sidebar.querySelector('.cursor-col-resize') as HTMLElement;
+    fireEvent.doubleClick(handle);
+
+    expect(sidebar.style.width).toBe('280px');
+    // 恢复推荐宽度不播放 transition：落定这一帧必须是 transition-none。
+    expect(sidebar.className).toContain('transition-none');
+    expect(
+      JSON.parse(localStorage.getItem('codemux-layout-preferences') ?? '{}').sidebarWidth,
+    ).toBe(280);
+  });
+
   it('highlights the whole sidebar divider while interacting, including its ends', () => {
     render(
       <MainLayout sidebar={<div>sidebar</div>}>

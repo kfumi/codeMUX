@@ -357,22 +357,6 @@ describe('AgentSettingsPanel', () => {
     expect(screen.getAllByRole('button', { name: '设为默认' })).toHaveLength(1);
   });
 
-  it('本地代理路由作为独立区块展示', async () => {
-    checkAgentRuntimesMock.mockResolvedValue({ checkedAt: '', runtimes: [] });
-
-    render(<AgentSettingsPanel />);
-
-    await waitFor(() => expect(checkAgentRuntimesMock).toHaveBeenCalled());
-
-    // 本地代理路由独立 section
-    const headings = screen.getAllByRole('heading', { level: 3 });
-    const proxyHeading = headings.find((h) => h.textContent === '本地代理路由');
-    expect(proxyHeading).toBeTruthy();
-    expect(screen.getByText('由档案配置在启动 Codex 会话时自动管理。')).toBeTruthy();
-    // "按需启动"在未运行时既出现在标题也出现在徽标
-    expect(screen.getAllByText('按需启动').length).toBeGreaterThanOrEqual(1);
-  });
-
   it('Claude Code 默认权限展示与发送框一致的 4 个选项', async () => {
     checkAgentRuntimesMock.mockResolvedValue({ checkedAt: '', runtimes: [] });
 
@@ -748,22 +732,6 @@ describe('AgentSettingsPanel', () => {
     const buttons = Array.from(container?.querySelectorAll('button') ?? []);
     expect(buttons[0]).toBe(setDefaultBtn);
     expect(buttons[buttons.length - 1]).toBe(upgradeBtn);
-  });
-
-  it('Claude Code 默认权限区块在本地代理路由区块之前', async () => {
-    checkAgentRuntimesMock.mockResolvedValue({ checkedAt: '', runtimes: [] });
-
-    render(<AgentSettingsPanel />);
-
-    await waitFor(() => expect(checkAgentRuntimesMock).toHaveBeenCalled());
-
-    const headings = screen.getAllByRole('heading', { level: 3 });
-    const claudePermissionIdx = headings.findIndex((h) => h.textContent === 'Claude Code 默认权限');
-    const proxyRouteIdx = headings.findIndex((h) => h.textContent === '本地代理路由');
-
-    expect(claudePermissionIdx).toBeGreaterThanOrEqual(0);
-    expect(proxyRouteIdx).toBeGreaterThanOrEqual(0);
-    expect(claudePermissionIdx).toBeLessThan(proxyRouteIdx);
   });
 
   // ---- Task 10: 升级流程接入确认对话框与补诊 ----

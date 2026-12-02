@@ -123,7 +123,7 @@ function provider(id: string, models: string[]): ModelProvider {
     api_key: 'sk-test',
     endpoints: [
       { protocol: 'anthropic', base_url: 'https://api.anthropic.com' },
-      { protocol: 'openai_compatible', base_url: 'https://api.openai.com/v1', codex_needs_proxy: false },
+      { protocol: 'openai_responses', base_url: 'https://api.openai.com/v1' },
     ],
     models: models.map((modelId) => ({ id: modelId })),
     default_model: models[0] ?? '',
@@ -233,10 +233,31 @@ describe('AgentPanel session bootstrapping', () => {
     });
   });
 
-  it('keeps the permission selector enabled while the session is running', () => {
+  it('keeps the permission and model selectors enabled while the session is running', () => {
     render(<AgentPanel sessionId="session-running" />);
     expect(screen.getByRole('button', { name: '变更前确认' })).toHaveProperty('disabled', false);
     expect(screen.getByTestId('model-selector').dataset.model).toBe('claude-sonnet-4-20250514');
+    expect(screen.getByRole('button', { name: 'change model' })).toHaveProperty('disabled', false);
+    expect(screen.getByRole('button', { name: 'change reasoning' })).toHaveProperty('disabled', false);
+  });
+
+  it('persists a model switch made while running without re-ensuring the live run', async () => {
+    useSessionStore.setState((state) => ({
+      ...state,
+      sessions: state.sessions.map((session) => ({
+        ...session,
+        provider_id: 'provider-2',
+        model: 'claude-opus-4-1',
+      })),
+    }));
+
+    render(<AgentPanel sessionId="session-running" />);
+    fireEvent.click(screen.getByRole('button', { name: 'change model' }));
+
+    await waitFor(() => {
+      expect(updateProviderMock).toHaveBeenCalled();
+    });
+    expect(ensureSessionMock).not.toHaveBeenCalled();
   });
 
   it('does not rerender the chat thread for streaming token updates', () => {

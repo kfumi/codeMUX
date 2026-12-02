@@ -22,7 +22,7 @@ import { normalizeBrowserControl } from '../lib/browserControl';
 import { normalizeComputerUse, type ComputerUseSettings } from '../lib/computerUseSettings';
 import { normalizeOpenTarget, type OpenTarget } from '../lib/openTargets';
 import { normalizeImmediateRunMode } from '../lib/agentSteer';
-import { getActiveModelProvider, selectEndpoint } from '../lib/modelProviders';
+import { getActiveModelProvider } from '../lib/modelProviders';
 import { setTheme as setAppearanceTheme } from '../lib/appearance';
 
 /**
@@ -42,9 +42,6 @@ interface SettingsState {
   config: AppConfig | null;
   isLoading: boolean;
   error: string | null;
-  proxyRunning: boolean;
-  proxyUrl: string | null;
-  proxyToggling: boolean;
   fetchConfig: () => Promise<void>;
   setTheme: (theme: Theme) => Promise<void>;
   setCompactAiOutput: (enabled: boolean) => Promise<void>;
@@ -63,21 +60,15 @@ interface SettingsState {
   instantiateBuiltinTemplate: (templateId: string) => Promise<ModelProvider>;
   testModelProvider: (apiKey: string, baseUrl: string) => Promise<string>;
   getActiveProvider: () => ModelProvider | null;
-  getNeedsProxy: () => boolean;
   getDefaultAgentKind: () => AgentKind;
   setDefaultAgentKind: (agentKind: AgentKind) => Promise<void>;
   updateAgentConfig: <T extends keyof AgentConfigMap>(agentKind: T, config: AgentConfigUpdateMap[T]) => Promise<void>;
-  stopProxy: () => Promise<void>;
-  setProxyRunning: (running: boolean, url?: string | null) => void;
 }
 
 export const useSettingsStore = create<SettingsState>((set, get) => ({
   config: null,
   isLoading: false,
   error: null,
-  proxyRunning: false,
-  proxyUrl: null,
-  proxyToggling: false,
 
   fetchConfig: async () => {
     set({ isLoading: true, error: null });
@@ -344,16 +335,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     return getActiveModelProvider(config.model_providers, config.active_provider_id);
   },
 
-  getNeedsProxy: () => {
-    const provider = get().getActiveProvider();
-    if (!provider) return false;
-    // Codex dials a native Responses endpoint directly; the compat proxy only
-    // applies to the chat-completions fallback.
-    if (selectEndpoint(provider, 'openai_responses')) return false;
-    const endpoint = selectEndpoint(provider, 'openai_compatible');
-    return Boolean(endpoint?.codex_needs_proxy);
-  },
-
   getDefaultAgentKind: () => {
     const config = get().config;
     return config?.agent_defaults.default_agent_kind ?? getDefaultAgentKind();
@@ -398,24 +379,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       }));
     } catch (error) {
       set({ error: String(error) });
-    }
-  },
-
-  setProxyRunning: (running: boolean, url?: string | null) => {
-    set({ proxyRunning: running, proxyUrl: running ? (url ?? get().proxyUrl) : null });
-  },
-
-  stopProxy: async () => {
-    if (get().proxyToggling) return;
-    set({ proxyToggling: true });
-    try {
-      // 工单 09:stop_codex_proxy 壳命令随 Tauri 退役,代理生命周期由 daemon
-      // 自管;此处仅复位本地状态(此前 UI 也无该入口,保持签名兼容)。
-      set({ proxyRunning: false, proxyUrl: null });
-    } catch (error) {
-      set({ error: String(error) });
-    } finally {
-      set({ proxyToggling: false });
     }
   },
 }));

@@ -79,7 +79,8 @@ export function buildCodexModelCatalogEntry(
     // NOTE: codex 0.146.x only accepts 'freeform' here ('function' makes
     // thread/resume fail with "unknown variant"). freeform emits a
     // Responses-API type:"custom" tool, which some third-party endpoints
-    // (e.g. OpenRouter) reject — those providers need codex_needs_proxy.
+    // (e.g. OpenRouter) reject — such providers must expose a compatible
+    // native Responses endpoint.
     apply_patch_tool_type: 'freeform',
     supports_parallel_tool_calls: true,
     supports_reasoning_summaries: true,

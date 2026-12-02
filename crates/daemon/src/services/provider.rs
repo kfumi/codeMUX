@@ -760,7 +760,6 @@ mod tests {
                     protocol: crate::model_providers::Protocol::OpenaiCompatible,
                     base_url: "https://example.com/v1".to_string(),
                     api_key_override: Some("sk-override".to_string()),
-                    codex_needs_proxy: None,
                 }],
                 models: vec![crate::model_providers::ProviderModel {
                     id: "model".to_string(),
@@ -788,7 +787,6 @@ mod tests {
             default_model: "model".to_string(),
             models: vec!["model".to_string()],
             context_1m: None,
-            codex_needs_proxy: None,
         });
 
         let redacted = redact_config_for_frontend(&app_config);
