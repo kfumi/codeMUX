@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
-import type { CSSProperties } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -62,7 +61,7 @@ describe('TitleBar 的侧面板开关', () => {
   });
 });
 
-describe('TitleBar 的顶栏分段', () => {
+describe('TitleBar 属于内容区', () => {
   beforeEach(() => {
     useSidePanelStore.setState({ isOpen: false });
     setKeybindings({});
@@ -72,65 +71,19 @@ describe('TitleBar 的顶栏分段', () => {
     cleanup();
   });
 
-  function renderSplit(options: { splitAtSidebar?: boolean; sidebarResizing?: boolean } = {}) {
-    return render(
-      <div style={{ '--titlebar-split': '356px' } as CSSProperties}>
-        <TooltipProvider>
-          <TitleBar
-            leftContent={<span>nav</span>}
-            rightContent={<span>header</span>}
-            {...options}
-          />
-        </TooltipProvider>
-      </div>,
-    );
-  }
-
-  it('在侧栏边界画一条上下留白的短分割线，并让标题内容从线右侧开始', () => {
-    const { container } = renderSplit({ splitAtSidebar: true });
-
-    const divider = container.querySelector<HTMLElement>('[data-titlebar-split-divider]');
-    expect(divider).toBeTruthy();
-    expect(divider?.style.left).toBe('var(--titlebar-split)');
-    // 不顶满高度：48px 标题栏里上下各留 12px；1px 宽、半透明 ink —— 比侧栏
-    // 那条发丝线略亮，但不至于读成一条重线。
-    expect(divider?.className).toContain('top-3');
-    expect(divider?.className).toContain('bottom-3');
-    expect(divider?.className).toContain('w-px');
-    expect(divider?.className).toContain('bg-[hsl(var(--foreground)/0.18)]');
-    expect(divider?.className).toContain('pointer-events-none');
-
-    const leftRegion = container.querySelector<HTMLElement>('[data-titlebar-left-region]');
-    expect(leftRegion?.style.width).toBe('var(--titlebar-split)');
-  });
-
-  it('拖拽侧栏时关掉分段宽度过渡，避免分割线落后', () => {
-    const { container } = renderSplit({ splitAtSidebar: true, sidebarResizing: true });
-
-    const leftRegion = container.querySelector<HTMLElement>('[data-titlebar-left-region]');
-    expect(leftRegion?.className).toContain('transition-none');
-  });
-
-  it('不分段时不画短分割线', () => {
-    const { container } = renderSplit();
-
-    expect(container.querySelector('[data-titlebar-split-divider]')).toBeNull();
-    const leftRegion = container.querySelector<HTMLElement>('[data-titlebar-left-region]');
-    expect(leftRegion?.style.width).toBe('');
-  });
-
-  it('没有会话标题（右侧无内容）时不画短分割线', () => {
-    const { container } = render(
-      <div style={{ '--titlebar-split': '356px' } as CSSProperties}>
-        <TooltipProvider>
-          <TitleBar leftContent={<span>nav</span>} splitAtSidebar />
-        </TooltipProvider>
-      </div>,
+  it('自带底色与下边线，不再按侧栏边界分段', () => {
+    render(
+      <TooltipProvider>
+        <TitleBar leftContent={<span>nav</span>} rightContent={<span>header</span>} />
+      </TooltipProvider>,
     );
 
-    expect(container.querySelector('[data-titlebar-split-divider]')).toBeNull();
-    const leftRegion = container.querySelector<HTMLElement>('[data-titlebar-left-region]');
-    expect(leftRegion?.style.width).toBe('');
+    const root = document.querySelector<HTMLElement>('[data-app-drag-region]');
+    expect(root?.className).toContain('bg-[hsl(var(--background))]');
+    expect(root?.className).toContain('border-b');
+    // 分段线与 --titlebar-split 随全宽顶栏一起删除。
+    expect(document.querySelector('[data-titlebar-split-divider]')).toBeNull();
+    expect(document.querySelector('[data-titlebar-left-region]')).toBeNull();
   });
 });
 
@@ -184,7 +137,7 @@ describe('TitleBar 的底部终端开关', () => {
 
     const closed = document.querySelector('button[aria-label="展开底部终端"]');
     expect(closed?.getAttribute('aria-pressed')).toBe('false');
-    expect(closed?.className).not.toContain('chrome-bg-hover');
+    expect(closed?.className).not.toContain('bg-[hsl(var(--foreground)/0.08)]');
 
     act(() => {
       useTerminalDockStore.setState({ isOpen: true });
@@ -192,7 +145,7 @@ describe('TitleBar 的底部终端开关', () => {
 
     const open = document.querySelector('button[aria-label="收起底部终端"]');
     expect(open?.getAttribute('aria-pressed')).toBe('true');
-    expect(open?.className).toContain('chrome-bg-hover');
+    expect(open?.className).toContain('bg-[hsl(var(--foreground)/0.08)]');
   });
 
   it('点击后打开底部终端并为该项目建一条会话', () => {

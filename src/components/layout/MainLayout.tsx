@@ -17,9 +17,6 @@ import { SidePanel } from '../workspace/SidePanel';
 import { SummaryPanelSurface } from '../workspace/review/SummaryPanelSurface';
 import { TooltipHint } from '../ui/tooltip';
 import { ConversationFullViewHost } from './ConversationFullViewHost';
-import { NavRail, NAV_RAIL_WIDTH, type NavRailTarget } from './NavRail';
-import { NarrowNavFooter } from './NarrowNavFooter';
-import { NarrowNavSwitcher } from './NarrowNavSwitcher';
 import { RoundedPanelIcon } from './RoundedPanelIcon';
 import { TitleBar, type TitleBarNavigation } from './TitleBar';
 
@@ -29,9 +26,6 @@ import { TitleBar, type TitleBarNavigation } from './TitleBar';
 const SIDEBAR_MIN = 264;
 const SIDEBAR_MAX = 500;
 const SIDEBAR_DEFAULT = 300;
-
-/** 自绘标题栏高度 —— 抽屉/遮罩要落在它下面，控件才不会被盖住。 */
-const TITLE_BAR_HEIGHT_CLASS = 'top-12';
 
 function clampSidebarWidth(width: number): number {
   return Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, width));
@@ -65,9 +59,6 @@ interface MainLayoutProps {
    * （与 ZCode 的 workspace terminal 同一口径）。
    */
   terminalDock?: ReactNode;
-  /** 导航栏当前高亮项与切换回调（缺省时不渲染导航栏）。 */
-  navRailTarget?: NavRailTarget;
-  onNavRailSelect?: (target: NavRailTarget) => void;
 }
 
 export function MainLayout({
@@ -82,8 +73,6 @@ export function MainLayout({
   sidePanelScopeId = 'global',
   todos,
   terminalDock,
-  navRailTarget,
-  onNavRailSelect,
 }: MainLayoutProps) {
   const [sidebarWidth, setSidebarWidth] = useState(getInitialSidebarWidth);
   // 侧栏收起状态落在布局 store：它是可绑定命令（折叠/展开侧边栏），
@@ -121,8 +110,8 @@ export function MainLayout({
     document.body.style.userSelect = 'none';
 
     // 用「按下时的指针位置 + 宽度」做增量，而不是直接拿 clientX 当宽度：
-    // 侧栏左边还隔着图标轨，clientX 里含着那段偏移，按下后第一次移动分割线
-    // 会瞬间右跳一个图标轨的宽度（拖拽起点与指针脱节）。
+    // 侧栏左侧紧贴窗口边缘，按下后第一次移动若直接取 clientX，分割线会与
+    // 拖拽起点脱节（页面缩放过、或指针落在窗口边缘留白上时最明显）。
     const startX = event.clientX;
     const startWidth = sidebarWidthRef.current;
 
@@ -165,23 +154,17 @@ export function MainLayout({
 
   // 侧栏是否可见:桌面看收起状态,窄屏看抽屉开关。
   const sidebarVisible = isNarrow ? narrowSidebarOpen : !sidebarCollapsed;
+  // 控制条(收起/后退/前进/更新入口)的落点:桌面收起到标题栏,窄屏关抽屉时落标题栏、
+  // 开抽屉时落抽屉内部。
+  const controlsInTitleBar = isNarrow ? !narrowSidebarOpen : sidebarCollapsed;
   const hostForm = useDaemonConnectionStore((state) => state.hostForm);
   const windowMaximized = useWindowMaximized();
-  // 内容面切不切左角，只看它**左边挨着谁**（Codex 的同一套判断）：
-  //  - 侧栏展开：内容面贴着一块同样是面板的侧栏 → 直角贴边，靠侧栏那条发丝线分家。
-  //    这里切圆角会凭空咬出一个口子（缺口里露出来的是更深的窗口面），看着像磕坏的一角。
-  //  - 侧栏收起：内容面左边是图标轨/窗口面 → 可以切角，缺口里露出的窗口面与顶栏连成一片。
-  //  - 最大化 / 浏览器 / 手机形态：内容面贴满视口，圆角只会剩一条没来由的缺角，直线到底。
+  // 内容面左侧的圆角缺口是**窗口化桌面壳**专属的装饰：它把窗口面从缺口里露出来，
+  // 与侧栏那条发丝线一起读成「内容面浮在窗框上」。窗口最大化、浏览器与手机形态，
+  // 以及窄屏抽屉时，内容面左缘就是窗口或视口边缘，圆角只会剩一条没来由的缺角，
+  // 所以这些情况一律直线到底。
   const sidebarDocked = sidebar != null && sidebarVisible && !isNarrow;
-  const contentFloats = sidebar != null && !sidebarVisible && !isNarrow
-    && hostForm === 'desktop' && !windowMaximized;
-  // 顶栏分段线的 x：图标轨宽度 + 侧栏宽度。与侧栏自身的宽度同源（同一个
-  // `sidebarWidth` state），拖拽时两边在同一次 React 提交里更新，不存在
-  // 「先拖下面、再补上面」的二次同步。图标轨不渲染时（如测试/无导航形态）
-  // 边界只剩侧栏宽度。
-  const navRailVisible = sidebar != null && navRailTarget != null
-    && onNavRailSelect != null && !isNarrow;
-  const titleBarSplitOffset = (navRailVisible ? NAV_RAIL_WIDTH : 0) + sidebarWidth;
+  const contentFloats = sidebarDocked && hostForm === 'desktop' && !windowMaximized;
 
   /*
    * 摘要面板（环境信息/任务/子智能体）的档位与正文列让位。
@@ -270,192 +253,168 @@ export function MainLayout({
           </TooltipHint>
         </div>
       ) : null}
+      {sidebarAccessory}
     </div>
   ) : null;
 
   return (
-    <div
-      className={cn(
-        // 外壳底色 = **窗口面**：顶栏条与左侧图标轨连成的那块底（Codex 的窗口面
-        // 来自系统背板，我们是 `--chrome-bg` 这一档，见 colorDerivation）。
-        // 顶栏与图标轨都透明，于是这两块天然连成一片，中间不可能有缝。
-        'app-shell flex flex-col bg-[hsl(var(--chrome-bg))] text-foreground',
-        isNarrow ? 'h-[100dvh]' : 'h-screen',
+    <div className={cn('app-shell flex bg-[hsl(var(--chrome-bg))] text-foreground', isNarrow ? 'h-[100dvh]' : 'h-screen')}>
+      {/* 桌面:侧栏展开时把控制条浮在侧栏左上角(CSS 固定定位,与侧栏同层)。
+          侧栏收起时它落进右侧内容区自己的标题栏(见下方 TitleBar)。 */}
+      {sidebar != null && sidebarVisible && !isNarrow && (
+        <div className="fixed left-2 top-2 z-40">
+          {sidebarControls}
+        </div>
       )}
-      style={{ '--titlebar-split': `${titleBarSplitOffset}px` } as CSSProperties}
-    >
-      {/*
-       * 标题栏跨全宽，位于导航栏与侧栏之上 —— 与 Codex 的原生 caption 同构。
-       * 控件（收起/后退/前进/会话头/主题切换）因此永远落在这一条里，
-       * 不再需要「侧栏展开时浮在侧栏左上角」的那套定位。
-       */}
-      <TitleBar
-        leftContent={sidebarControls}
-        rightContent={headerContent}
-        projectOpenPath={projectOpenPath}
-        sidePanelAvailable={sidePanelAvailable}
-        todos={todos}
-        splitAtSidebar={sidebarDocked}
-        sidebarResizing={sidebarResizing}
-      />
 
-      <div className="relative flex min-h-0 flex-1">
-        {/* 窄屏:抽屉打开时页面上盖一层遮罩,点它收起抽屉(触屏的常见手势)。
-            遮罩从标题栏下方开始,标题栏控件保持可点。 */}
-        {sidebar != null && isNarrow && narrowSidebarOpen && (
+      {/* 窄屏:抽屉打开时页面上盖一层遮罩,点它收起抽屉(触屏的常见手势)。 */}
+      {sidebar != null && isNarrow && narrowSidebarOpen && (
+        <div
+          aria-hidden="true"
+          onClick={() => setNarrowSidebarOpen(false)}
+          className="fixed inset-0 z-40 bg-[hsl(var(--surface-shadow-strong)/0.42)] backdrop-blur-[1px]"
+        />
+      )}
+
+      {sidebar != null && (
+        <aside
+          className={cn(
+            // 这块常驻侧栏刻意不用 backdrop-blur：桌面形态下它背后只有 .app-shell / body 的平整
+            // 纯色，blur 对纯色是恒等变换；而它面积大、桌面形态下常驻，整屏模糊
+            // 只有开销没有观感收益。窄屏抽屉复用同一 className，靠 88% 不透明底色已足够可读。
+            // 不变量见 MainLayout.test.tsx（含源码级契约）。
+            'overflow-hidden bg-[hsl(var(--sidebar-bg))]',
+            isNarrow
+              // 抽屉盖住整个视口高度；控制条复制在抽屉内部（见下），否则被遮罩挡住。
+              ? 'fixed inset-y-0 left-0 z-50 w-[92vw] max-w-96 shadow-[18px_0_44px_-30px_hsl(var(--surface-shadow-strong)/0.6)]'
+              : 'relative shrink-0 border-r border-[hsl(var(--layout-divider))]',
+            sidebarResizing ? 'transition-none' : 'transition-[width,opacity,transform] duration-slow ease-motion-in-out',
+          )}
+          style={isNarrow
+            ? {
+                transform: narrowSidebarOpen ? 'translateX(0)' : 'translateX(-101%)',
+                opacity: narrowSidebarOpen ? 1 : 0,
+                visibility: narrowSidebarOpen ? 'visible' : 'hidden',
+              }
+            : {
+                width: sidebarCollapsed ? 0 : sidebarWidth,
+                opacity: sidebarCollapsed ? 0 : 1,
+                transitionDuration: sidebarInstant ? '0ms' : undefined,
+              }}
+          aria-hidden={isNarrow ? !narrowSidebarOpen : sidebarCollapsed}
+        >
           <div
-            aria-hidden="true"
-            onClick={() => setNarrowSidebarOpen(false)}
-            className={cn('fixed inset-x-0 bottom-0 z-40 bg-[hsl(var(--surface-shadow-strong)/0.42)] backdrop-blur-[1px]', TITLE_BAR_HEIGHT_CLASS)}
-          />
-        )}
-
-        {/*
-          图标轨只在桌面形态渲染。它是桌面解法:常驻在窗口最左边、靠 hover tooltip
-          说明图标含义;窄屏上继续占着这 56px,390px 的手机就只剩 334px 给内容。
-          窄屏下顶层导航改由抽屉承载 —— 视图切换在抽屉顶部分段行,Proxy 状态 /
-          移动伴侣 / 设置在抽屉页脚(见 NarrowNavSwitcher / NarrowNavFooter),
-          入口一个不少,内容区拿回全宽。
-        */}
-        {sidebar != null && navRailTarget && onNavRailSelect && !isNarrow && (
-          <NavRail activeTarget={navRailTarget} onSelect={onNavRailSelect} accessory={sidebarAccessory} />
-        )}
-
-        {sidebar != null && (
-          <aside
-            className={cn(
-              // 这块常驻侧栏刻意不用 backdrop-blur：桌面形态下它背后只有 .app-shell / body 的平整
-              // 纯色，blur 对纯色是恒等变换；而它面积大、桌面形态下常驻，整屏模糊
-              // 只有开销没有观感收益。窄屏抽屉复用同一 className，靠 88% 不透明底色已足够可读。
-              // 不变量见 MainLayout.test.tsx（含源码级契约）。
-              // 侧栏是**窗口面之上的第一层浮起面板**（Codex 的 sidebar 也如此：窗口面是
-              // 一条更深的「窗框」，侧栏与内容面依次更亮）。左侧两角切圆角，窗口面就在
-              // 缺口里露出来 —— 这是 Codex 里「面板浮在窗框上」的读数来源（Codex 用
-              // `border-start-start-radius` + `border-end-start-radius` 做同一件事）。
-              'overflow-hidden bg-[hsl(var(--sidebar-bg))]',
-              sidebarDocked && 'rounded-l-xl',
-              isNarrow
-                // 抽屉宽度跟随视口但稍宽于桌面侧栏默认值；顶部让出标题栏那条，
-                // 底部的收起按钮因此留在标题栏里，不用在抽屉里复制一份。
-                // 窄屏抽屉内部是「分段切换器 / 上下文侧栏 / 页脚」三段，所以这一支
-                // 走 flex 列布局；桌面形态保持块布局不变（唯一子节点 h-full）。
-                ? cn('fixed bottom-0 left-0 z-50 flex w-[92vw] max-w-96 flex-col shadow-[18px_0_44px_-30px_hsl(var(--surface-shadow-strong)/0.6)]', TITLE_BAR_HEIGHT_CLASS)
-                : 'relative shrink-0 border-r border-[hsl(var(--layout-divider))]',
-              sidebarResizing ? 'transition-none' : 'transition-[width,opacity,transform] duration-slow ease-motion-in-out',
-            )}
-            style={isNarrow
-              ? {
-                  transform: narrowSidebarOpen ? 'translateX(0)' : 'translateX(-101%)',
-                  opacity: narrowSidebarOpen ? 1 : 0,
-                  visibility: narrowSidebarOpen ? 'visible' : 'hidden',
-                }
-              : {
-                  width: sidebarCollapsed ? 0 : sidebarWidth,
-                  opacity: sidebarCollapsed ? 0 : 1,
-                  transitionDuration: sidebarInstant ? '0ms' : undefined,
-                }}
-            aria-hidden={isNarrow ? !narrowSidebarOpen : sidebarCollapsed}
+            className="relative z-10 flex h-full flex-col"
+            style={isNarrow ? undefined : { width: sidebarWidth }}
           >
-            {/* 窄屏:顶层视图切换收进抽屉顶部分段行(图标轨的窄屏等价物),页脚再收
-                Proxy 状态 / 移动伴侣 / 设置三项。切完视图抽屉会自动收起(见上方
-                effect),所以"打开抽屉点一下"之后不需要再手动关。 */}
-            {isNarrow && navRailTarget && onNavRailSelect && (
-              <NarrowNavSwitcher activeTarget={navRailTarget} onSelect={onNavRailSelect} />
-            )}
-            <div
-              className={cn('relative z-10 flex min-h-0 flex-1 flex-col', !isNarrow && 'h-full')}
-              style={isNarrow ? undefined : { width: sidebarWidth }}
-            >
-              {sidebar}
-            </div>
-            {isNarrow && navRailTarget && onNavRailSelect && (
-              <NarrowNavFooter activeTarget={navRailTarget} onSelect={onNavRailSelect} accessory={sidebarAccessory} />
-            )}
-            {/* 窄屏不做拖拽改宽:抽屉宽度由视口决定。 */}
-            {!isNarrow && (
-              <div
-                className="group absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize"
-                onMouseDown={handleSidebarMouseDown}
-              >
-                {/* 高亮线必须与侧栏 `border-r` 同高：此前上下各让出
-                    `--radius-content`，激活时两端会露出未高亮的 1px 底边，
-                    看起来像「亮线断了一截」。拖拽中用更实的强调色，指针滑出
-                    8px 手柄范围也不会丢掉激活态。 */}
-                <div
-                  className={cn(
-                    'absolute inset-y-0 left-1/2 w-px -translate-x-1/2 rounded-full transition-all duration-normal',
-                    sidebarResizing ? 'bg-primary/45' : 'bg-transparent group-hover:bg-primary/22',
-                  )}
-                />
+            {/* 窄屏:抽屉盖住了标题栏,收起按钮必须放在抽屉内部才点得到。
+                只在抽屉打开时渲染这一份 —— 关着时标题栏那份才是唯一入口，
+                避免同名按钮在 DOM 里出现两次。Sidebar 自身的顶部留白(pt-11)
+                正好让出这一条控制区。 */}
+            {isNarrow && narrowSidebarOpen && (
+              <div className="absolute left-2 top-2 z-40">
+                {sidebarControls}
               </div>
             )}
-          </aside>
-        )}
-
-        {/*
-          外层容器的底色是 **窗口面**：导航栏、侧栏、内容面之间的「空气」都是它，
-          内容面本身才是浮在上面那块更亮的面 —— 浅色下面板比窗口面亮、深色下亮一点。
-          把这两层摆反的话，浮起的观感会完全消失（浅色下面板比窗口暗，等于一个洞）。
-          这里必须与侧栏左边那条同色：内容面圆角缺口里露出来的就是这块窗框。
-        */}
-        <div className="relative flex min-w-0 flex-1 bg-[hsl(var(--chrome-bg))]">
-          <section
-            data-content-surface
-            data-floats={String(contentFloats)}
-            /*
-              侧栏展开时内容面与侧栏**共边**：这条边只由侧栏的 `border-r` 一条线表达，
-              内容面不再投影（`globals.css` 里 `[data-sidebar-docked='true']` 关掉
-              `shadow-elevation-content`）。此前两处都画 —— 侧栏 1px 实线 + 内容面
-              0.5px 描边叠在同一条 x 上，再加一层 20px 软阴影糊在侧栏右缘，读作
-              「重线 + 重影」。
-            */
-            data-sidebar-docked={String(sidebarDocked)}
-            /*
-              内容面 = **表面种子本身**（`--background`），不是抬高档。Codex 的
-              `_MainContentSurface_[data-app-shell-main-surface=default]` 取的就是
-              `--color-surface`（= 表面种子），抬高那档（`elevatedPrimary`）留给
-              composer 这类真正「浮起来的控件」。用反的后果在深色下最明显：侧栏与
-              内容面会差出 30 级（实测 Codex 只有 1 级），侧栏看着像个洞。
-            */
-            className="content-surface-root relative flex min-w-0 flex-1 flex-col bg-[hsl(var(--background))] shadow-elevation-content"
-          >
-            <div className="content-surface flex min-h-0 flex-1 flex-col overflow-hidden">
-              <main className="relative z-10 flex min-h-0 flex-1 overflow-hidden bg-[hsl(var(--background))]">
-                {/* 窄屏下聊天列不再要求最小宽度,否则 420px 视口里会被挤出横向滚动。 */}
-                <div
-                  ref={conversationPaneRef}
-                  data-conversation-pane
-                  /*
-                    摘要面板的内联面就浮在这一列里（绝对定位、右对齐），所以这一列
-                    必须是定位上下文。shift 档「正文列左移」由 CSS 变量
-                    `--summary-content-shift` 表达（写在下面），由正文列自己施加 ——
-                    对话列本身不缩窄，滚动条因此留在最右侧。
-                  */
-                  className={cn(
-                    'relative flex flex-1 flex-col bg-[hsl(var(--background))]',
-                    isNarrow ? 'min-w-0' : 'min-w-110',
-                  )}
-                  style={{ '--summary-content-shift': `${summaryView.contentShift}px` } as CSSProperties}
-                >
-                  <ConversationFullViewHost
-                    active={conversationSurfaceActive}
-                    slotElement={sidePanelSlotElement}
-                  >
-                    {children}
-                    <SummaryPanelSurface projectPath={projectOpenPath} todos={todos} />
-                  </ConversationFullViewHost>
-                  {terminalDock}
-                </div>
-                <SidePanel
-                  projectPath={sidePanelProjectPath}
-                  scopeId={sidePanelScopeId}
-                  isVisible={sidePanelAvailable}
-                  contentSlotRef={setSidePanelSlotElement}
-                />
-              </main>
+            {sidebar}
+          </div>
+          {/* 窄屏不做拖拽改宽:抽屉宽度由视口决定。 */}
+          {!isNarrow && (
+            <div
+              className="group absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize"
+              onMouseDown={handleSidebarMouseDown}
+            >
+              {/* 高亮线必须与侧栏 `border-r` 同高：此前上下各让出
+                  `--radius-content`，激活时两端会露出未高亮的 1px 底边，
+                  看起来像「亮线断了一截」。拖拽中用更实的强调色，指针滑出
+                  8px 手柄范围也不会丢掉激活态。 */}
+              <div
+                className={cn(
+                  'absolute inset-y-0 left-1/2 w-px -translate-x-1/2 rounded-full transition-all duration-normal',
+                  sidebarResizing ? 'bg-primary/45' : 'bg-transparent group-hover:bg-primary/22',
+                )}
+              />
             </div>
-          </section>
-        </div>
+          )}
+        </aside>
+      )}
+
+      {/*
+        外层容器的底色是 **窗口面**：内容面左侧圆角缺口里露出来的就是它。
+        侧栏与内容面依次更亮，窗口面最深 —— 把这两层摆反的话，浮起的观感会完全消失。
+      */}
+      <div className="relative flex min-w-0 flex-1 bg-[hsl(var(--chrome-bg))]">
+        <section
+          data-content-surface
+          data-floats={String(contentFloats)}
+          /*
+            侧栏展开时内容面与侧栏**共边**：这条边只由侧栏的 `border-r` 一条线表达，
+            内容面不再投影（`globals.css` 里 `[data-sidebar-docked='true']` 关掉
+            `shadow-elevation-content`）。两处都画的话，侧栏 1px 实线 + 内容面 0.5px
+            描边会叠在同一条 x 上，读作「重线 + 重影」。
+          */
+          data-sidebar-docked={String(sidebarDocked)}
+          /*
+            内容面 = **表面种子本身**（`--background`），不是抬高档。Codex 的
+            `_MainContentSurface_[data-app-shell-main-surface=default]` 取的就是
+            `--color-surface`（= 表面种子），抬高那档（`elevatedPrimary`）留给
+            composer 这类真正「浮起来的控件」。用反的后果在深色下最明显：侧栏与
+            内容面会差出 30 级（实测 Codex 只有 1 级），侧栏看着像个洞。
+
+            左侧圆角只在 `data-floats` 成立时切（见 globals.css）：窗口化桌面壳里
+            内容面浮在窗框上，左上/左下两角让出窗口面；最大化/浏览器/窄屏一律直角。
+          */
+          className="content-surface-root relative flex min-w-0 flex-1 flex-col bg-[hsl(var(--background))] shadow-elevation-content"
+        >
+          <div className="content-surface flex min-h-0 flex-1 flex-col overflow-hidden">
+            {/*
+              标题栏属于内容区，不跨侧栏 —— 侧栏展开时控制条浮在侧栏左上角（见上）。
+              与 Codex 的「全宽 caption」不同：这里回到左右两栏的旧构图，标题栏
+              只在右栏顶部，窗口拖拽也只在右栏这一条。
+            */}
+            <TitleBar
+              leftContent={controlsInTitleBar ? sidebarControls : undefined}
+              rightContent={headerContent}
+              projectOpenPath={projectOpenPath}
+              sidePanelAvailable={sidePanelAvailable}
+              todos={todos}
+            />
+
+            <main className="relative z-10 flex min-h-0 flex-1 overflow-hidden bg-[hsl(var(--background))]">
+              {/* 窄屏下聊天列不再要求最小宽度,否则 420px 视口里会被挤出横向滚动。 */}
+              <div
+                ref={conversationPaneRef}
+                data-conversation-pane
+                /*
+                  摘要面板的内联面就浮在这一列里（绝对定位、右对齐），所以这一列
+                  必须是定位上下文。shift 档「正文列左移」由 CSS 变量
+                  `--summary-content-shift` 表达（写在下面），由正文列自己施加 ——
+                  对话列本身不缩窄，滚动条因此留在最右侧。
+                */
+                className={cn(
+                  'relative flex flex-1 flex-col bg-[hsl(var(--background))]',
+                  isNarrow ? 'min-w-0' : 'min-w-110',
+                )}
+                style={{ '--summary-content-shift': `${summaryView.contentShift}px` } as CSSProperties}
+              >
+                <ConversationFullViewHost
+                  active={conversationSurfaceActive}
+                  slotElement={sidePanelSlotElement}
+                >
+                  {children}
+                  <SummaryPanelSurface projectPath={projectOpenPath} todos={todos} />
+                </ConversationFullViewHost>
+                {terminalDock}
+              </div>
+              <SidePanel
+                projectPath={sidePanelProjectPath}
+                scopeId={sidePanelScopeId}
+                isVisible={sidePanelAvailable}
+                contentSlotRef={setSidePanelSlotElement}
+              />
+            </main>
+          </div>
+        </section>
       </div>
     </div>
   );

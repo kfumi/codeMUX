@@ -187,7 +187,10 @@ export function SessionItem({
               <div
                 data-marquee-hover-target="true"
                 className={cn(
-                  'group relative flex items-center gap-1.5 rounded-md border border-transparent px-1.5 py-0.5 text-sm transition-colors duration-fast select-none [-webkit-touch-callout:none]',
+                  // 行度量对齐 ZCode 的 task row：固定 28px 高、`rounded-lg`、
+                  // 左内缩 10px / 右 4px。此前是 `py-0.5` + 21px 行高（约 25px），
+                  // 比 ZCode 矮一截，整列读起来更挤。
+                  'group relative flex h-7 min-h-7 items-center gap-2 rounded-lg border border-transparent pl-2.5 pr-1 text-sm transition-colors duration-fast select-none [-webkit-touch-callout:none]',
                   // 标题用满墨，不给透明度后缀：`/86` 会把浅色满墨 13 稀释成灰 46，
                   // 与项目名（灰 69）只差 23 级，侧栏三档层级当场被抹平（深色受影响
                   // 较小，所以此前只在深色下看得出效果）。活动/非活动的区别由行底色

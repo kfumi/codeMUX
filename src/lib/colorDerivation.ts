@@ -559,6 +559,7 @@ export function deriveThemeTokens(seeds: ThemeSeeds, isDark: boolean): Record<st
   const surface = hexToRgb(seeds.surface);
   const ink = hexToRgb(seeds.ink);
   const accent = hexToRgb(seeds.accent);
+  const c = normalizeContrast(seeds.contrast);
   const semantic = isDark ? SEMANTIC_SEEDS.dark : SEMANTIC_SEEDS.light;
   const set = (name: string, rgb: Rgb) => {
     tokens[name] = rgbToHslTriplet(rgb);
@@ -624,25 +625,34 @@ export function deriveThemeTokens(seeds: ThemeSeeds, isDark: boolean): Record<st
     0.08 + normalizeContrast(seeds.contrast) * 0.04,
   );
 
-  // 侧栏与内容面同属「面板」那一档：Codex 实测（深色）窗框 14 / 侧栏 16 / 内容 17，
-  // 面板之间只差 1 级。曾经把侧栏单独拉成一道平面（浅色 241、深色 32），结果整窗
-  // 三块底色互不相同、读起来花，已还原为同取表面种子。
-  set('--sidebar-bg', surface);
+  // 侧栏底 —— 对齐 ZCode 的实测结构：
+  //   浅色 `#f0f0f0`(240) 比内容面 `#f8f8f8`(248) 深一档；
+  //   深色 `#2b2b2b`(43) **比内容面 `#161616`(22) 亮**两档。
+  //
+  // 深色这一侧此前做反了（侧栏与内容面同值），结果是侧栏和对话区糊成一片，
+  // 只剩一条 1px 线分家。ZCode 的侧栏 `aside` 本身不画底色，露出来的是外层窗口框
+  // `--color-background-win-alt`（深色 `#2b2b2b`），内容面才是 `--color-background`
+  // （`#161616`）。我们把这一层直接并进侧栏底色，消费点就不用多包一层。
+  const sidebarBase = isDark
+    ? mixRgb(surface, WHITE, 0.09 + c * 0.03)
+    : mixRgb(surface, ink, 0.025 + c * 0.002);
+  set('--sidebar-bg', sidebarBase);
   set('--sidebar-fg', ink);
   set('--sidebar-border', hexToRgb(palette.border));
-  // 侧栏的「选中 / 悬停」面用 ink 方向的加色（hoverSurface），**不是**
-  // elevatedSecondary —— 浅色下后者与 surface 混到同一个 8bit 值，选中态会
-  // 完全看不见。这是实测发现的：Codex 的 hover 公式（ink 的 .04+c*.02）在
-  // 近白表面上才留得住差异。
-  set('--sidebar-muted', hexToRgb(palette.hoverSurface));
+  // 侧栏的「选中 / 悬停」面合成在**侧栏自己的底**上（ZCode 的 `surface-hover` /
+  // `selected` = ink 5% / 10% 叠在 sidebar 上）。此前拿 surface 算，侧栏换底之后
+  // 选中档会和侧栏底只差几级、等于没按。
+  set('--sidebar-muted', isDark
+    ? mixRgb(sidebarBase, WHITE, 0.09 + c * 0.01)
+    : mixRgb(sidebarBase, ink, 0.05 + c * 0.01));
   // 侧栏文字的两档弱化色（见 `sidebarForegroundTiers`）。它们让分区标题 / 项目名
   // 退到会话标题之后，而不是像此前那样全部取满墨色、由标题抢主体。
-  const sidebarTiers = sidebarForegroundTiers(surface, ink, normalizeContrast(seeds.contrast), isDark);
+  const sidebarTiers = sidebarForegroundTiers(sidebarBase, ink, c, isDark);
   set('--sidebar-fg-secondary', sidebarTiers.secondary);
   set('--sidebar-fg-tertiary', sidebarTiers.tertiary);
   set('--sidebar-glow', accent);
   set('--surface-glow', accent);
-  set('--settings-sidebar-bg', surface);
+  set('--settings-sidebar-bg', sidebarBase);
   set('--shell-bg', surface);
 
   // 主按钮：浅色是墨底反白字（Codex 的 buttonPrimaryBackground = ink）；

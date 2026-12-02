@@ -305,15 +305,15 @@
     /* 输入区顶部上下文条的底（Codex 的 --color-background-composer-action-bar）。 */
     --composer-action-bar-bg: 0 0% 94.9%;
     --surface-canvas: 0 0% 96.86%;
-    --sidebar-bg: 0 0% 98.82%;
+    --sidebar-bg: 0 0% 96.47%;
     --sidebar-fg: 0 0% 5.1%;
-    --sidebar-fg-secondary: 0 0% 31.76%;
-    --sidebar-fg-tertiary: 0 0% 61.18%;
+    --sidebar-fg-secondary: 0 0% 31.37%;
+    --sidebar-fg-tertiary: 0 0% 60%;
     --sidebar-border: 0 0% 91.37%;
-    --sidebar-muted: 0 0% 94.12%;
+    --sidebar-muted: 0 0% 91.37%;
     --sidebar-accent: 216.83 92.2% 59.8%;
     --sidebar-glow: 216.83 92.2% 59.8%;
-    --settings-sidebar-bg: 0 0% 98.82%;
+    --settings-sidebar-bg: 0 0% 96.47%;
     --shell-bg: 0 0% 98.82%;
     --surface-1: 0 0% 99.22%;
     --surface-2: 0 0% 98.82%;
@@ -369,15 +369,15 @@
     --input: 0 0% 20%;
     --ring: 217.24 41.63% 59.02%;
     --glow: 216.83 92.2% 59.8%;
-    --sidebar-bg: 0 0% 6.67%;
+    --sidebar-bg: 0 0% 16.86%;
     --sidebar-fg: 0 0% 92.94%;
-    --sidebar-fg-secondary: 0 0% 60%;
-    --sidebar-fg-tertiary: 0 0% 32.55%;
+    --sidebar-fg-secondary: 0 0% 63.92%;
+    --sidebar-fg-tertiary: 0 0% 39.61%;
     --sidebar-border: 0 0% 13.73%;
-    --sidebar-muted: 0 0% 13.73%;
+    --sidebar-muted: 0 0% 24.71%;
     --sidebar-accent: 217.04 92% 75.49%;
     --sidebar-glow: 216.83 92.2% 59.8%;
-    --settings-sidebar-bg: 0 0% 6.67%;
+    --settings-sidebar-bg: 0 0% 16.86%;
     --shell-bg: 0 0% 6.67%;
     --chrome-bg: 0 0% 5.49%;
     --chrome-bg-hover: 0 0% 11.37%;
@@ -583,8 +583,14 @@ html.cmx-panel-resizing webview {
  * 分隔线画在它下面就能严丝合缝，不需要旧实现里那两段手写 SVG 弧线去补偿抗锯齿
  * 覆盖率损耗。
  *
- * 起始侧 = 靠近侧栏的一边，终止侧 = 靠近窗口边缘的一边；`--content-radius-max`
- * 是两者的较大值。非对称状态由这两个 token 自动适配，组件不用写分支。
+ * 起始侧 = 靠近侧栏的一边（左上/左下），终止侧 = 靠近窗口边缘的一边；
+ * `--content-radius-max` 是两者的较大值。非对称状态由这两个 token 自动适配，
+ * 组件不用写分支。
+ *
+ * 触发条件是 `data-floats`：**侧栏停靠 + 桌面壳 + 未最大化**。此时内容面左边
+ * 挨着一整条侧栏，圆角缺口里露出窗口面，读作「内容面浮在窗框上」。侧栏收起 /
+ * 窄屏抽屉 / 浏览器 / 最大化时内容面左缘就是窗口或视口边缘，切角只会剩一条
+ * 没来由的缺角，一律直角到底。
  */
 .content-surface-root {
   --content-radius-start: 0px;

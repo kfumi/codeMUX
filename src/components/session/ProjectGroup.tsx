@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { shellFacade } from '../../lib/facades/shell-facade';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { ChevronDown, ChevronRight, ChevronUp, Download, Folder, FolderOpen, FolderTree, Folders, MessageSquarePlus, MoreHorizontal, Pencil, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Download, Folder, FolderOpen, FolderTree, Folders, MessageSquarePlus, MoreHorizontal, Pencil, Trash2 } from 'lucide-react';
 
 import type { Project } from '../../types/project';
 import { getPrimaryProjectRoot } from '../../lib/projectRoot';
@@ -124,14 +124,16 @@ export function ProjectGroup({
         position: 'relative',
         zIndex: isDragging ? 10 : dropPosition ? 20 : undefined,
       }}
-      className="mb-1"
-    >
-      <div
+      className="mb-0.5"
+    >      <div
         data-project-row={project.id}
         tabIndex={dragEnabled ? 0 : undefined}
         aria-keyshortcuts={dragEnabled ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
         className={cn(
-          'group relative flex select-none items-center gap-2 rounded-md border border-transparent px-1.5 py-0.5 text-sm transition-colors duration-fast',
+          // 行度量对齐 ZCode 的 project row：`h-8`、`rounded-lg`、左内缩 10px / 右 4px。
+          // 展开/收起不再有单独的箭头图标 —— ZCode 用文件夹图标本身的开合态表达，
+          // 少一个图形，项目名左侧也就少一层缩进。
+          'group relative flex h-8 min-h-8 select-none items-center gap-2 rounded-lg border border-transparent pl-2.5 pr-1 text-sm transition-colors duration-fast',
           'text-[hsl(var(--sidebar-fg-secondary))] hover:bg-[hsl(var(--sidebar-muted))]/78 hover:text-[hsl(var(--sidebar-fg))]',
           'dark:hover:border-[hsl(var(--sidebar-glow))]/14 dark:hover:bg-[hsl(var(--surface-3))]/74',
           isActiveProject && 'bg-[hsl(var(--sidebar-muted))] text-[hsl(var(--sidebar-fg))] dark:border-[hsl(var(--sidebar-border))]/70 dark:bg-[hsl(var(--foreground)/0.09)]',
@@ -158,12 +160,6 @@ export function ProjectGroup({
             )}
           />
         ) : null}
-        <ChevronRight
-          className={cn(
-            'h-3 w-3 shrink-0 text-[hsl(var(--sidebar-fg-tertiary))] transition-transform duration-normal',
-            expanded && 'rotate-90',
-          )}
-        />
         {project.roots.length > 1 ? (
           expanded
             ? <FoldersOpenIcon className={projectIconClass} />
@@ -276,10 +272,10 @@ export function ProjectGroup({
       {expanded && (
         <div
           data-project-sessions={project.id}
-          className={cn(
-            'ml-2.5 mt-1 space-y-1 pl-1.5',
-            section.sessions.length > 0 && 'border-l border-[hsl(var(--sidebar-fg))]/12',
-          )}
+          // 会话区不画左侧竖线，但**保留一层缩进**：ZCode 的项目下任务容器是
+          // `pl-2`，任务行再 `pl-2.5`，所以会话图标比项目图标多缩进 8px ——
+          // 两级层次靠这一格表达。整行仍占满侧栏宽度（不再有 `ml-2.5` 和竖线）。
+          className="space-y-0.5 pb-0.5 pl-2 pt-1"
         >
           {section.sessions.length === 0 ? (
             <p className="px-2.5 py-1 text-ui-compact text-[hsl(var(--sidebar-fg-tertiary))]">
@@ -299,15 +295,19 @@ export function ProjectGroup({
             />
           ))}
           {(hasHiddenSessions || canCollapseSessions) && (
-            <div className="flex items-center gap-1.5 pt-1">
+            <div className="flex h-7 items-center gap-1.5">
+              {/* 「展开显示 / 折叠显示」是会话区的**附属动作**，文字与上方的
+                  会话标题同列：行内左内缩 10px（与 SessionItem 一致）+ 图标 16px
+                  + 间距 6px，文字正好落在会话标题那一列。此前只给 `px-1.5`，
+                  文字挤在图标列上，比上方的智能体图标还靠左。 */}
               {hasHiddenSessions && (
                 <button
                   type="button"
                   aria-label={`展开显示项目 ${project.name} 的更多对话`}
                   onClick={onShowMoreSessions}
-                  className="flex min-w-0 flex-1 items-center justify-start gap-1 rounded-md px-1.5 py-1 text-ui-compact text-[hsl(var(--sidebar-fg-secondary))] transition-colors hover:bg-[hsl(var(--sidebar-muted))]/72 hover:text-[hsl(var(--sidebar-fg))]"
+                  className="flex h-7 min-w-0 flex-1 items-center justify-start gap-1.5 rounded-lg pl-2.5 pr-1 text-ui-compact text-[hsl(var(--sidebar-fg-secondary))] transition-colors hover:bg-[hsl(var(--sidebar-muted))]/72 hover:text-[hsl(var(--sidebar-fg))]"
                 >
-                  <ChevronDown className="h-3 w-3" />
+                  <ChevronDown className="h-4 w-4 shrink-0" />
                   展开显示
                 </button>
               )}
@@ -316,9 +316,9 @@ export function ProjectGroup({
                   type="button"
                   aria-label={`折叠显示项目 ${project.name} 的对话`}
                   onClick={onCollapseSessions}
-                  className="flex min-w-0 flex-1 items-center justify-start gap-1 rounded-md px-1.5 py-1 text-ui-compact text-[hsl(var(--sidebar-fg-secondary))] transition-colors hover:bg-[hsl(var(--sidebar-muted))]/72 hover:text-[hsl(var(--sidebar-fg))]"
+                  className="flex h-7 min-w-0 flex-1 items-center justify-start gap-1.5 rounded-lg pl-2.5 pr-1 text-ui-compact text-[hsl(var(--sidebar-fg-secondary))] transition-colors hover:bg-[hsl(var(--sidebar-muted))]/72 hover:text-[hsl(var(--sidebar-fg))]"
                 >
-                  <ChevronUp className="h-3 w-3" />
+                  <ChevronUp className="h-4 w-4 shrink-0" />
                   折叠显示
                 </button>
               )}

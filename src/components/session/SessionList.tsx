@@ -73,13 +73,16 @@ function SectionHeader({
   const isNarrow = useIsNarrowViewport();
 
   return (
-    <div className="group flex items-center gap-1 px-0 py-0.5">
+    // 标题左缘对齐**项目行的图标列**（侧栏内 18px）：外层不再留 `pl-2`，
+    // 只靠按钮自身的 `pl-2.5`。此前多垫了 8px，标题比下面的项目图标靠右一格，
+    // 读起来像「标题是缩进过的子项」。
+    <div className="group flex h-7 items-center gap-1">
       <button
         type="button"
         aria-label={toggleLabel}
         aria-expanded={expanded}
         onClick={onToggle}
-        className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left transition-colors hover:bg-[hsl(var(--sidebar-muted))]/70"
+        className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md pl-2.5 pr-1 text-left transition-colors hover:text-[hsl(var(--sidebar-fg))]"
       >
         {/* 分区标题是「目录」而不是「内容」：比会话标题浅一档，让眼睛先落在
             条目上。此前用满墨色，比会话标题还重，读起来像标题才是主体
@@ -87,7 +90,8 @@ function SectionHeader({
         <span className="min-w-0 truncate text-sm font-medium text-[hsl(var(--sidebar-fg-tertiary))]">
           {title}
         </span>
-        {/* 展开/收起箭头跟在标题右侧,悬停该行才出现;窄屏(触摸)没有 hover,常显。 */}
+        {/* 展开/收起箭头跟在标题右侧,悬停该行才出现;窄屏(触摸)没有 hover,常显。
+            默认折起时朝右、展开后朝下 —— 与 ZCode 的 purpose section 同一套。 */}
         <ChevronRight
           className={cn(
             'h-3.5 w-3.5 shrink-0 text-[hsl(var(--sidebar-fg-tertiary))] transition-all duration-normal',
@@ -283,7 +287,9 @@ export function SessionList({
   }, [fetchSessions]);
 
   return (
-    <div className="space-y-1 stagger-children" aria-busy={showInitialSkeleton || undefined}>
+    // 分区之间用 12px 呼吸（ZCode 的 `gap-3`），分区内部 2px。此前整列统一
+    // `space-y-1`，项目与会话挤在一起，读不出「这是三个分区」。
+    <div className="space-y-3 stagger-children" aria-busy={showInitialSkeleton || undefined}>
       {showInitialSkeleton && (
         <>
           <span className="sr-only" role="status">正在加载会话列表…</span>
@@ -308,7 +314,7 @@ export function SessionList({
         </div>
       )}
       {pinnedSessions.length > 0 && (
-        <div className="space-y-1">
+        <div className="space-y-0.5">
           <SectionHeader
             title="置顶"
             expanded={sidebarSections.pinnedExpanded}
@@ -382,32 +388,36 @@ export function SessionList({
               onDragEnd={handleProjectDragEnd}
             >
               <SortableContext items={projectOrder} strategy={verticalListSortingStrategy}>
-                {projectSections.map((section) => (
-                  <ProjectGroup
-                    key={section.project.id}
-                    project={section.project}
-                    section={section}
-                    activeSessionId={activeSessionId}
-                    isActiveProject={section.project.id === activeProjectId}
-                    onToggleExpanded={() => toggleProject(section.project.id)}
-                    onShowMoreSessions={() =>
-                      showMoreProjectSessions(section.project.id, section.totalSessions)}
-                    onCollapseSessions={() => collapseProjectSessions(section.project.id)}
-                    onSelectSession={(id) => {
-                      onSelectSession(id, section.project.id);
-                    }}
-                    onArchiveSession={archiveSession}
-                    onToggleSessionPinned={(sessionId, pinned) => void setSessionPinned(sessionId, pinned)}
-                    onDeleteSession={deleteSession}
-                    onRenameSession={(sessionId, title) => updateSessionTitle(sessionId, title, { titleLocked: true })}
-                    onNewSessionInProject={onNewSessionInProject}
-                    onOpenProjectFiles={onOpenProjectFiles}
-                    onOpenImportSessions={handleOpenImportSessions}
-                    onDeleteProject={deleteProject}
-                    dragEnabled={canReorderProjects}
-                    onMoveProject={handleMoveProject}
-                  />
-                ))}
+                {/* 项目行本身在 `ProjectGroup` 里已经是 `pl-2.5`，容器不再额外留白 ——
+                    分区标题、项目图标、会话图标三者的左缘因此能落在同一套列上。 */}
+                <div className="space-y-0.5">
+                  {projectSections.map((section) => (
+                    <ProjectGroup
+                      key={section.project.id}
+                      project={section.project}
+                      section={section}
+                      activeSessionId={activeSessionId}
+                      isActiveProject={section.project.id === activeProjectId}
+                      onToggleExpanded={() => toggleProject(section.project.id)}
+                      onShowMoreSessions={() =>
+                        showMoreProjectSessions(section.project.id, section.totalSessions)}
+                      onCollapseSessions={() => collapseProjectSessions(section.project.id)}
+                      onSelectSession={(id) => {
+                        onSelectSession(id, section.project.id);
+                      }}
+                      onArchiveSession={archiveSession}
+                      onToggleSessionPinned={(sessionId, pinned) => void setSessionPinned(sessionId, pinned)}
+                      onDeleteSession={deleteSession}
+                      onRenameSession={(sessionId, title) => updateSessionTitle(sessionId, title, { titleLocked: true })}
+                      onNewSessionInProject={onNewSessionInProject}
+                      onOpenProjectFiles={onOpenProjectFiles}
+                      onOpenImportSessions={handleOpenImportSessions}
+                      onDeleteProject={deleteProject}
+                      dragEnabled={canReorderProjects}
+                      onMoveProject={handleMoveProject}
+                    />
+                  ))}
+                </div>
               </SortableContext>
             </DndContext>
           )}
@@ -423,7 +433,7 @@ export function SessionList({
           全新空工作区显示下面的大空态块、daemon 异常显示告警 —— 这三种都不是
           「没有对话」，再叠一行「暂无对话」会误导用户。 */}
       {!showEmptyState && !showInitialSkeleton && !showDaemonIssue && (
-      <div className="space-y-1">
+      <div className="space-y-0.5">
         <SectionHeader
           title="对话"
           expanded={sidebarSections.conversationsExpanded}

@@ -254,13 +254,18 @@ describe('ProjectGroup', () => {
     expect(screen.getByText('暂无对话')).toBeTruthy();
   });
 
-  it('renders a visible hierarchy line for an expanded project with sessions', () => {
+  it('expanded sessions span the full sidebar width without a left rule', () => {
     const { container } = renderProjectGroup(makeProject(), [makeSession()]);
 
     const sessionsContainer = container.querySelector<HTMLElement>(
       '[data-project-sessions="project-1"]',
     );
-    expect(sessionsContainer?.className).toContain('border-[hsl(var(--sidebar-fg))]/12');
+    // 对齐 ZCode：项目下的会话区不画左侧竖线，整行宽度顶满侧栏 —— 层级由
+    // 行内左内缩与悬停/选中底色表达，不靠一条竖线「框」出缩进。
+    expect(sessionsContainer?.className).not.toContain('border-l');
+    expect(sessionsContainer?.className).not.toContain('ml-2.5');
+    // 只留 8px 容器内缩 + 行内 10px，会话标题落在项目名下方一列。
+    expect(sessionsContainer?.className).toContain('pl-2');
   });
 
   it('hides the empty placeholder when the project is collapsed', () => {

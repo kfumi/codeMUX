@@ -64,14 +64,6 @@ interface TitleBarProps {
   projectOpenPath?: string | null;
   sidePanelAvailable?: boolean;
   todos?: TodoItem[];
-  /**
-   * 侧栏与内容区并排时，顶栏按两者边界分成两段：左段只放导航控件，
-   * 会话标题/项目等从分割线右侧开始。分割线位置由 `.app-shell` 上的
-   * `--titlebar-split` 提供，与侧栏宽度同源。
-   */
-  splitAtSidebar?: boolean;
-  /** 侧栏拖拽中禁用分段宽度过渡，保证分割线与侧栏同帧移动。 */
-  sidebarResizing?: boolean;
 }
 
 export function TitleBar({
@@ -80,8 +72,6 @@ export function TitleBar({
   projectOpenPath,
   sidePanelAvailable = true,
   todos = EMPTY_TODOS,
-  splitAtSidebar = false,
-  sidebarResizing = false,
 }: TitleBarProps) {
   const [maximized, setMaximized] = useState(false);
   const currentTheme = useSettingsStore((state) => state.config?.theme || 'System');
@@ -129,51 +119,23 @@ export function TitleBar({
     { value: 'System', label: '跟随系统', Icon: Monitor },
   ];
 
-  // 分段只在「有侧栏边界」且「右侧真有标题内容」时成立：没有打开的会话时
-  // 顶栏只有左侧导航控件，凭空画一条线反而像残留的装饰。
-  const split = splitAtSidebar && leftContent != null && rightContent != null;
-
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <div
           data-app-drag-region
-          // 标题栏是**窗口面**本身，不自己画底色，也不画下边线：它与左侧图标轨共用
-          // `.app-shell` 的那块底，连着画才不会在轨道的正上方横切一道线。内容面与
-          // 侧栏各自带发丝描边（elevation / border-r），边界不缺。
-          className="relative z-20 flex h-12 shrink-0 select-none items-stretch"
+          // 标题栏属于内容区：它自带底色与下边线，与侧栏并排时从侧栏右缘开始，
+          // 不再跨全宽。
+          className="relative z-20 flex h-12 shrink-0 select-none items-stretch border-b border-border bg-[hsl(var(--background))]"
         >
           {leftContent && (
-            <div
-              data-titlebar-left-region
-              className={cn(
-                'flex h-full items-center pl-2',
-                split && 'shrink-0',
-                // 过渡与侧栏的 width 过渡同参：展开/收起时一起走完；拖拽时两边
-                // 同时关掉过渡，分割线跟手不落后。
-                split && (sidebarResizing
-                  ? 'transition-none'
-                  : 'transition-[width] duration-slow ease-motion-in-out'),
-              )}
-              style={split ? { width: 'var(--titlebar-split)' } : undefined}
-            >
+            <div className="flex h-full items-center pl-2">
               {leftContent}
             </div>
           )}
 
-          {/* 顶部的短分割线：与侧栏-内容区那条边界同 x，上下留白不顶满。
-              纯装饰且不拦截拖拽 —— 真正的拖拽手柄仍在下方的侧栏边缘。 */}
-          {split && (
-            <span
-              aria-hidden="true"
-              data-titlebar-split-divider
-              className="pointer-events-none absolute top-3 bottom-3 w-px -translate-x-1/2 rounded-full bg-[hsl(var(--foreground)/0.18)]"
-              style={{ left: 'var(--titlebar-split)' }}
-            />
-          )}
-
           {rightContent && (
-            <div className={cn('flex min-w-0 shrink items-center gap-2 overflow-hidden', split ? 'pl-3' : leftContent ? 'pl-1' : 'pl-3')}>
+            <div className={cn('flex min-w-0 shrink items-center gap-2 overflow-hidden', leftContent ? 'pl-1' : 'pl-3')}>
               {rightContent}
             </div>
           )}
@@ -198,8 +160,8 @@ export function TitleBar({
                     onClick={() => toggleTerminalDock(projectOpenPath)}
                     className={cn(
                       'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-foreground transition-colors duration-fast hover:bg-foreground/8 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-35',
-                      // 选中态沿用 NavRail 的口径：只提亮按钮底，图标保持前景色。
-                      terminalDockOpen && 'bg-[hsl(var(--chrome-bg-hover))]',
+                      // 选中态只提亮按钮底，图标保持前景色（与侧栏/设置导航的选中口径一致）。
+                      terminalDockOpen && 'bg-[hsl(var(--foreground)/0.08)]',
                     )}
                   >
                     <SquareTerminalIcon className="h-4 w-4" />

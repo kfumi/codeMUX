@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from 'react';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useHostCapabilities } from '@/hooks/useHostCapabilities';
-import { useIsNarrowViewport } from '@/hooks/useIsNarrowViewport';
 import { cn } from '@/lib/utils';
 
 import { useUpdaterContext } from '../UpdaterProvider';
@@ -22,21 +21,15 @@ const TONE_ICON = {
 } as const;
 
 /**
- * 更新入口 —— 一个**置底导航格**，不是标题栏按钮。
+ * 更新入口 —— 侧栏左上角控制条里的一枚紧凑按钮（折叠 / 后退前进之后）。
  *
- * 对齐 Codex：更新图标长在左侧图标轨的底部、压在设置之上（Codex 左下角就是
- * 「更新压齿轮」）。旧版把它放在标题栏左上角，与这一排窗口控件混在一起，是
- * codex 化之前的位置。
+ * 它曾经被搬到最左侧图标轨的底部（Codex 的「更新压齿轮」），随外壳回退重新回到
+ * 控制条里：与导航控件同属「全局、不随上下文变」的一类，用户一眼能看见。
  *
- * 形态随宿主变：桌面图标轨里是 40×40 的透明热区，视觉是正中那枚**强调色实心圆**
- * （Codex 的「蓝圆 + 白箭头」）；窄屏抽屉页脚里是「图标 + 文字」的整行 —— 页脚
- * 没有 hover，文字必须露出来，也就不铺圆。两种形态的 `aria-label` 都取
- * `view.label`，测试与无障碍名不随形态漂移。
- *
- * 下载阶段两种形态都换成**进度环**，尺寸与相邻图标一致（18px，不铺圆）：环比
- * 转圈多表达了「还剩多少」，而环心不放百分比 —— 图标格只有 40px，塞进去的
- * 9px 数字既挤又和邻居不协调。精确百分比由 aria-label / tooltip 给出，窄屏行
- * 本来就有文字，在那里直接露出。
+ * 形态是「图标 + 文字」的紧凑按钮：图标按语义着色（发现新版本/待安装走强调色，
+ * 失败走破坏色），文字取 `view.label`，`aria-label` 也是同一个值，无障碍名不随
+ * 形态漂移。下载阶段换成**进度环**（18px）：环比转圈多表达了「还剩多少」，
+ * 精确百分比由 aria-label / tooltip 给出。
  *
  * 下载完成(`ready`)后入口仍可点：点开安装指引（保存内容 → 退出 → 向导安装），
  * 用户确认后应用才退出并交给 NSIS 安装向导 —— 下载不等于安装。
@@ -45,7 +38,6 @@ export function UpdateEntry() {
   const updater = useUpdaterContext();
   // 工单 02:自动更新是壳独占能力,浏览器/移动形态隐藏入口而非留一个死按钮。
   const capabilities = useHostCapabilities();
-  const isNarrow = useIsNarrowViewport();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [installGuideOpen, setInstallGuideOpen] = useState(false);
   const view = getUpdateEntryView(updater.stage, updater.progress, updater.error);
@@ -73,7 +65,6 @@ export function UpdateEntry() {
   const downloading = updater.stage === 'downloading';
   const percent = getUpdatePercent(updater.progress);
   const installing = updater.stage === 'installing';
-
   // available → 确认后开始下载;ready → 安装指引;error → 先重新检查(拿到的
   // update handle 才能下载;失败后壳侧缓存的 handle 可能已失效),成功则回到确认框。
   const handleClick = () => {
@@ -99,23 +90,14 @@ export function UpdateEntry() {
     }
   };
 
-  // 窄屏页脚行:图标按语义着色,文字用前景色。
-  const toneTextClass = cn(
+  // 图标按语义着色；文字用前景色，让按钮在控制条里读起来像一枚普通按钮。
+  const toneIconClass = cn(
     view.tone === 'available' && 'text-[hsl(var(--sidebar-accent))]',
     // 待安装是可执行动作,与「发现新版本」同一档强调色。
     view.tone === 'ready' && 'text-[hsl(var(--sidebar-accent))]',
     view.tone === 'busy' && 'text-muted-foreground',
     // 语义色直用,不叠透明度(见 AGENTS.md 文字对比两档规范)。
     view.tone === 'error' && 'text-destructive',
-  );
-
-  // 桌面形态照 Codex:强调色实心圆 + 反色图标(强调色 = 用户选的强调色种子,
-  // 即 `--primary`)。失败态改走破坏色,形状不变。
-  const circleClass = cn(
-    'flex h-7 w-7 items-center justify-center rounded-full transition-opacity duration-fast group-hover:opacity-90',
-    view.tone === 'error'
-      ? 'bg-destructive text-destructive-foreground'
-      : 'bg-primary text-primary-foreground',
   );
 
   return (
@@ -128,44 +110,29 @@ export function UpdateEntry() {
             aria-label={view.label}
             onClick={handleClick}
             className={cn(
-              isNarrow
-                // 窄屏页脚行:压在侧栏面上,悬停档取侧栏那一档。
-                ? cn(
-                    'flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-ui-meta transition-colors duration-fast hover:bg-[hsl(var(--sidebar-muted))]/82 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--sidebar-bg))]',
-                    toneTextClass,
-                  )
-                // 桌面图标轨格:透明热区,视觉是里面那枚强调色圆(不铺方形悬停底)。
-                : 'group relative flex h-10 w-10 shrink-0 items-center justify-center rounded-md transition-colors duration-fast focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--chrome-bg))]',
+              'flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-ui-meta text-foreground transition-colors duration-fast',
+              'hover:bg-foreground/8 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40',
               'disabled:pointer-events-none disabled:opacity-60',
             )}
           >
             {downloading ? (
-              // 环与相邻图标同尺寸(18px),百分比不进环心 —— 图标轨里它只表达
-              // 「画到哪儿了」,具体百分比由 aria-label 与 tooltip 给出;窄屏行
-              // 本来就有文字,百分比在那里露出。
+              // 环比转圈多表达了「还剩多少」；百分比由 aria-label 与 tooltip 给出。
               <>
                 <UpdateProgressRing percent={percent} />
-                {isNarrow && <span className="flex-1 text-left">{view.label}</span>}
-              </>
-            ) : isNarrow ? (
-              <>
-                <Icon
-                  className={cn('h-4 w-4 shrink-0', view.tone === 'busy' && 'animate-spin')}
-                  strokeWidth={1.75}
-                />
-                <span className="flex-1 text-left">{view.label}</span>
+                <span>{view.label}</span>
               </>
             ) : (
-              <span className={circleClass}>
+              <>
                 <Icon
-                  className={cn('h-4 w-4', view.tone === 'busy' && 'animate-spin')}
-                  strokeWidth={2}
+                  className={cn('h-3.5 w-3.5 shrink-0', toneIconClass, view.tone === 'busy' && 'animate-spin')}
+                  strokeWidth={1.75}
                 />
-              </span>
+                <span>{view.label}</span>
+              </>
             )}
           </button>
         </TooltipTrigger>
-        <TooltipContent side={isNarrow ? 'top' : 'right'}>
+        <TooltipContent side="bottom">
           <p>{view.hint}</p>
         </TooltipContent>
       </Tooltip>

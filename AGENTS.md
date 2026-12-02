@@ -139,7 +139,7 @@ The palette is **derived**, not listed. `src/lib/colorDerivation.ts` holds the o
 
 - Use the ladder utilities: `rounded-2xs|xs|sm|md|lg|xl|2xl|3xl` (2 / 4 / 6 / 8 / 12 / 16 / 24 / 32px) plus `rounded-full`. Never `rounded-[Npx]`, never a literal `border-radius:` — `radiusTokens.test.ts` enforces both.
 - Two factors scale the whole ladder: `--radius-scale` (the user's sharp 0.75 / soft 1 / round 1.35 preference) and `--radius-superellipse-scale` (1 by default, rewritten to 1.25 by the unlayered `@supports (corner-shape: superellipse(1.5))` block). So switching tiers changes *how round*, never *which step means what*.
-- The content surface clips its corners with `.content-surface` + `--content-radius-start` / `--content-radius-end` / `--content-radius-max` (`clip-path: inset(0 round …)`), driven by `data-floats`. Do not hand-place rounded corners on that section and do not reintroduce SVG arc workarounds.
+- The content surface clips its corners with `.content-surface` + `--content-radius-start` / `--content-radius-end` / `--content-radius-max` (`clip-path: inset(0 round …)`), driven by `data-floats` (sidebar docked + desktop shell + not maximized). Do not hand-place rounded corners on that section and do not reintroduce SVG arc workarounds.
 
 **Elevation — stroke-first, three tiers:**
 

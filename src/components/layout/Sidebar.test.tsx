@@ -10,13 +10,32 @@ vi.mock('../../lib/shortcuts/shortcutPlatform', () => ({
   getShortcutPlatform: () => 'win32',
 }));
 
-// 这个文件只关心上下文侧栏里剩下的两个入口上的键位提示，子面板各自有测试。
+// 这个文件只关心侧栏里各入口的键位提示与存在性，子面板各自有测试。
 vi.mock('../session/SessionList', () => ({ SessionList: () => <div /> }));
 vi.mock('../workspace/ProjectExplorer', () => ({ ProjectExplorer: () => <div /> }));
 vi.mock('./ChatSearchDialog', () => ({ ChatSearchDialog: () => <div /> }));
+vi.mock('../session/ProjectCreateDialog', () => ({ ProjectCreateDialog: () => <div /> }));
+vi.mock('../companion/CompanionDialog', () => ({ CompanionDialog: () => <div /> }));
+vi.mock('../../hooks/useCompanionStatus', () => ({
+  useCompanionStatus: () => ({ status: null, busy: false, loading: false, setEnabled: () => {} }),
+}));
+vi.mock('../../hooks/useHostCapabilities', () => ({
+  useHostCapabilities: () => ({ has: () => true, presentation: { windowControls: false } }),
+}));
 vi.mock('../../stores/projectStore', () => ({
   useProjectStore: (selector: (state: { fetchProjects: () => void }) => unknown) =>
     selector({ fetchProjects: () => {} }),
+}));
+vi.mock('../../stores/settingsStore', () => ({
+  useSettingsStore: (selector: (state: { proxyRunning: boolean; proxyUrl: string | null }) => unknown) =>
+    selector({ proxyRunning: false, proxyUrl: null }),
+}));
+vi.mock('../../stores/workTaskStore', () => ({
+  useWorkTaskStore: Object.assign(
+    (selector: (state: { tasks: unknown[] }) => unknown) => selector({ tasks: [] }),
+    { getState: () => ({ fetchTasks: () => {} }) },
+  ),
+  selectAttentionCount: () => 0,
 }));
 
 const noop = () => {};
@@ -28,6 +47,9 @@ function renderSidebar() {
         onNewSession={noop}
         onNewSessionInProject={noop}
         onSelectSession={noop}
+        onOpenSettings={noop}
+        onOpenAutomation={noop}
+        onOpenTodoBoard={noop}
       />
     </TooltipProvider>,
   );
@@ -65,25 +87,25 @@ describe('Sidebar 的键位提示', () => {
     expect(rowButton('搜索').getAttribute('aria-keyshortcuts')).toBe('Control+K');
   });
 
-  it('顶层导航已提到导航栏，侧栏不再有自动化 / 工单 / 设置入口', () => {
+  it('顶层导航都在侧栏里：自动化 / 待办任务 / 设置各有一处入口', () => {
     renderSidebar();
 
-    // 这三项搬到了 NavRail（见 NavRail.test.tsx）。这里钉住「不再重复出现」，
-    // 免得同一个入口同时挂在两个地方，用户看到两个去处。
-    for (const label of ['自动化', '待办任务', '工单', '设置']) {
-      expect(screen.queryByText(label), label).toBeNull();
+    // 外壳回退后不再有最左侧的图标轨，这几项重新长在侧栏里 ——
+    // 同一个入口只能出现一次，用户不该看到两个去处。
+    expect(rowButton('自动化')).toBeTruthy();
+    expect(rowButton('待办任务')).toBeTruthy();
+    expect(rowButton('设置')).toBeTruthy();
+    for (const label of ['自动化', '待办任务', '设置']) {
+      expect(screen.getAllByText(label), label).toHaveLength(1);
     }
   });
 
-  it('页脚整条消失：Proxy 状态与移动伴侣都搬进了导航栏', () => {
+  it('页脚带回 Proxy 状态与移动伴侣，与设置排在同一条', () => {
     const { container } = renderSidebar();
 
-    // 它们原先钉在这个页脚里，现在与设置同属「全局 / 不随上下文变」的一类，
-    // 收进常驻的图标轨（见 NavRail.test.tsx 的排布契约）。这里同样只钉「不再重复出现」。
-    expect(screen.queryByText('Proxy')).toBeNull();
-    expect(screen.queryByText(/^Proxy :/)).toBeNull();
-    expect(screen.queryByRole('button', { name: '移动伴侣' })).toBeNull();
-    // 页脚那条上边框也一并删掉 —— 底部不再需要一条分隔线。
-    expect(container.querySelectorAll('.border-t').length).toBe(0);
+    expect(screen.getByRole('status').getAttribute('aria-label')).toBe('Proxy 未运行');
+    expect(screen.getByRole('button', { name: '移动伴侣' })).toBeTruthy();
+    // 页脚自己一条上边框，把常驻状态与上方的会话树分开。
+    expect(container.querySelectorAll('.border-t').length).toBeGreaterThan(0);
   });
 });

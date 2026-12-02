@@ -59,7 +59,7 @@ export function AboutSettings() {
   }, []);
   // 更新进度区:此前本页只在 stage 上把「检查更新」按钮置灰,downloading /
   // installing / error 一个都不渲染 —— 从关于页点「开始下载」后确认框一关,
-  // 界面零变化(而标题栏 UpdateEntry 只在非设置页渲染)。
+  // 界面零变化。本页因此自带进度与失败原因,不依赖侧栏控制条里那枚 UpdateEntry。
   // 口径与 UpdateEntry 共用 updateDisplay,两处必须一致。
   const updateView = getUpdateEntryView(stage, progress, updateError);
   const showUpdateStatus = canUpdate && updateView !== null && stage !== 'available';

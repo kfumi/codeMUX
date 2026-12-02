@@ -231,6 +231,8 @@ describe('App', () => {
     render(<App />);
 
     expect(useNavigationStore.getState().current.view).toBe('settings');
+    // 更新入口与导航控件一起浮在侧栏左上角，设置页也在（侧栏换成了设置导航，
+    // 但那一条控制条由布局层渲染，不随侧栏内容切换）。
     expect(screen.getByText('更新入口')).toBeTruthy();
   });
 

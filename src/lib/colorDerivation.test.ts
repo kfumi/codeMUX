@@ -303,8 +303,11 @@ describe('colorDerivation', () => {
     // 与内容面的关系单独在别处钉。
     const light = deriveThemeTokens(CODEX_LIGHT_SEEDS, false);
     expect(lightnessOf(light['--chrome-bg'])).toBeLessThan(lightnessOf(light['--background']));
-    // 侧栏与内容面同属面板档：同为表面种子，差值不该超过一两级。
-    expect(Math.abs(lightnessOf(light['--sidebar-bg']) - lightnessOf(light['--background']))).toBeLessThan(1);
+    // 侧栏底对齐 ZCode 的 `--color-sidebar`：浅色比内容面深一档（#f0f0f0 vs #f8f8f8），
+    // 深色与内容面同值（#161616），层次交给选中/悬停档。此前两块面完全同色，
+    // 侧栏与内容区之间只靠一条 1px 线分家，读不出「这是两块面」。
+    expect(lightnessOf(light['--sidebar-bg'])).toBeLessThan(lightnessOf(light['--background']));
+    expect(lightnessOf(light['--sidebar-bg'])).toBeGreaterThan(lightnessOf(light['--chrome-bg']));
     // 窗口面上的悬停档还要再深一点，否则导航栏的选中态压在窗口面上看不出来。
     expect(lightnessOf(light['--chrome-bg-hover'])).toBeLessThan(lightnessOf(light['--chrome-bg']));
     // 抬高档（composer 那类浮起控件）必须比内容面亮，否则控件浮不起来。
@@ -313,11 +316,22 @@ describe('colorDerivation', () => {
     const dark = deriveThemeTokens(CODEX_DARK_SEEDS, true);
     expect(lightnessOf(dark['--chrome-bg'])).toBeLessThan(lightnessOf(dark['--background']));
     expect(lightnessOf(dark['--chrome-bg-hover'])).toBeGreaterThan(lightnessOf(dark['--chrome-bg']));
-    expect(Math.abs(lightnessOf(dark['--sidebar-bg']) - lightnessOf(dark['--background']))).toBeLessThan(1);
+    // 深色侧栏比内容面**亮**两档（ZCode：侧栏 #2b2b2b / 内容 #161616）——
+    // 侧栏露出来的是外层窗口框 `--color-background-win-alt`，内容面才是页面底。
+    // 此前两块面同值，侧栏与对话区糊成一片。
+    expect(lightnessOf(dark['--sidebar-bg'])).toBeGreaterThan(lightnessOf(dark['--background']));
     expect(lightnessOf(dark['--surface-1'])).toBeGreaterThan(lightnessOf(dark['--background']));
     // 设置页侧栏与主侧栏同档：它们都是「侧栏」这道平面。
     expect(dark['--settings-sidebar-bg']).toBe(dark['--sidebar-bg']);
     expect(light['--settings-sidebar-bg']).toBe(light['--sidebar-bg']);
+
+    // 选中/悬停档必须压在**侧栏自己的底**上，与侧栏底分得开：侧栏换了底色之后，
+    // 若还按内容面算，这一档会和侧栏底只差一两级，选中态等于没按。
+    for (const [name, tokens] of [['light', light], ['dark', dark]] as const) {
+      const bg = lightnessOf(tokens['--sidebar-bg']);
+      const muted = lightnessOf(tokens['--sidebar-muted']);
+      expect(Math.abs(bg - muted), `${name} 选中档与侧栏底`).toBeGreaterThan(3);
+    }
 
     // 侧栏文字的三档：会话标题（满墨）> 项目名（次级）> 分区标题（第三级）。
     // 浅色越深越强、深色越亮越强，所以两套的判据方向相反 —— 这里只钉「三档两两分得开」。
@@ -484,16 +498,16 @@ describe('colorDerivation', () => {
       '--secondary': '0 0% 98.82%',
       '--secondary-foreground': '0 0% 5.1%',
       '--secondary-opaque': '0 0% 98.82%',
-      '--settings-sidebar-bg': '0 0% 98.82%',
+      '--settings-sidebar-bg': '0 0% 96.47%',
       '--shell-bg': '0 0% 98.82%',
       '--sidebar-accent': '216.83 92.2% 59.8%',
-      '--sidebar-bg': '0 0% 98.82%',
+      '--sidebar-bg': '0 0% 96.47%',
       '--sidebar-border': '0 0% 91.37%',
       '--sidebar-fg': '0 0% 5.1%',
-      '--sidebar-fg-secondary': '0 0% 31.76%',
-      '--sidebar-fg-tertiary': '0 0% 61.18%',
+      '--sidebar-fg-secondary': '0 0% 31.37%',
+      '--sidebar-fg-tertiary': '0 0% 60%',
       '--sidebar-glow': '216.83 92.2% 59.8%',
-      '--sidebar-muted': '0 0% 94.12%',
+      '--sidebar-muted': '0 0% 91.37%',
       '--success': '145.79 78.1% 26.86%',
       '--success-vivid': '144.09 55.92% 51.96%',
       '--surface-1': '0 0% 99.22%',
@@ -554,16 +568,16 @@ describe('colorDerivation', () => {
       '--secondary': '0 0% 9.41%',
       '--secondary-foreground': '0 0% 92.94%',
       '--secondary-opaque': '0 0% 12.55%',
-      '--settings-sidebar-bg': '0 0% 6.67%',
+      '--settings-sidebar-bg': '0 0% 16.86%',
       '--shell-bg': '0 0% 6.67%',
       '--sidebar-accent': '217.04 92% 75.49%',
-      '--sidebar-bg': '0 0% 6.67%',
+      '--sidebar-bg': '0 0% 16.86%',
       '--sidebar-border': '0 0% 13.73%',
       '--sidebar-fg': '0 0% 92.94%',
-      '--sidebar-fg-secondary': '0 0% 60%',
-      '--sidebar-fg-tertiary': '0 0% 32.55%',
+      '--sidebar-fg-secondary': '0 0% 63.92%',
+      '--sidebar-fg-tertiary': '0 0% 39.61%',
       '--sidebar-glow': '216.83 92.2% 59.8%',
-      '--sidebar-muted': '0 0% 13.73%',
+      '--sidebar-muted': '0 0% 24.71%',
       '--success': '144.09 55.92% 51.96%',
       '--success-vivid': '144.09 55.92% 51.96%',
       '--surface-1': '0 0% 17.65%',

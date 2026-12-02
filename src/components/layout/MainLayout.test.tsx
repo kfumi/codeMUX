@@ -48,26 +48,6 @@ vi.mock('./TitleBar', () => ({
   },
 }));
 
-vi.mock('./NavRail', () => ({
-  NavRail: ({ activeTarget, accessory }: { activeTarget: string; accessory?: ReactNode }) => (
-    <nav data-testid="nav-rail" data-active={activeTarget}>{accessory}</nav>
-  ),
-  NAV_RAIL_WIDTH: 56,
-}));
-
-// 窄屏下图标轨整条隐藏，顶层导航收进抽屉（顶部分段行 + 底部页脚三行）。
-vi.mock('./NarrowNavSwitcher', () => ({
-  NarrowNavSwitcher: ({ activeTarget }: { activeTarget: string }) => (
-    <div data-testid="narrow-nav-switcher" data-active={activeTarget} />
-  ),
-}));
-
-vi.mock('./NarrowNavFooter', () => ({
-  NarrowNavFooter: ({ activeTarget, accessory }: { activeTarget: string; accessory?: ReactNode }) => (
-    <div data-testid="narrow-nav-footer" data-active={activeTarget}>{accessory}</div>
-  ),
-}));
-
 vi.mock('../workspace/SidePanel', () => ({
   SidePanel: (props: Record<string, unknown>) => {
     sidePanelProps.push(props);
@@ -120,7 +100,7 @@ describe('MainLayout', () => {
     cleanup();
   });
 
-  it('keeps the title bar at the shell root instead of sizing it from sidebar props', () => {
+  it('keeps the title bar inside the content surface, not spanning the sidebar', () => {
     render(
       <MainLayout sidebar={<div>sidebar</div>} headerContent={<span>header</span>}>
         <div>content</div>
@@ -130,43 +110,35 @@ describe('MainLayout', () => {
     expect(titleBarProps).toHaveLength(1);
     expect(titleBarProps[0]).not.toHaveProperty('sidebarWidth');
     expect(titleBarProps[0]).not.toHaveProperty('sidebarInstant');
-    // 标题栏跨全宽：它必须是 app-shell 的直接子节点，而不是内容列里的一个。
+    // 标题栏回到内容区：它属于右侧那一栏，侧栏与它并排，不再被一条全宽顶栏压着。
+    const section = document.querySelector('section');
+    const titleBar = document.querySelector('[data-testid="title-bar"]');
+    expect(section?.contains(titleBar)).toBe(true);
+    // 标题栏不是 app-shell 的直接子节点（那是 Codex 化的全宽顶栏形态）。
     const shell = document.querySelector('.app-shell');
-    expect(shell?.firstElementChild).toBe(document.querySelector('[data-testid="title-bar"]'));
+    expect(shell?.firstElementChild).not.toBe(titleBar);
+    // 也不再往外壳上写分段变量。
+    expect((shell as HTMLElement).style.getPropertyValue('--titlebar-split')).toBe('');
   });
 
-  it('writes the sidebar boundary into --titlebar-split for the split title bar', () => {
+  it('侧栏展开时把控制条浮在侧栏左上角，收起后落进内容区标题栏', () => {
     render(
-      <MainLayout
-        sidebar={<div>sidebar</div>}
-        navRailTarget="app"
-        onNavRailSelect={() => {}}
-        headerContent={<span>header</span>}
-      >
+      <MainLayout sidebar={<div>sidebar</div>} headerContent={<span>header</span>}>
         <div>content</div>
       </MainLayout>,
     );
 
-    // 默认侧栏 300px + 图标轨 56px。变量与侧栏宽度同源，拖拽时同帧更新。
-    const shell = document.querySelector('.app-shell') as HTMLElement;
-    expect(shell.style.getPropertyValue('--titlebar-split')).toBe('356px');
-    expect(titleBarProps[0].splitAtSidebar).toBe(true);
-  });
+    // 展开：控制条固定定位在窗口左上角，浮在侧栏之上。
+    const floating = document.querySelector('.fixed.left-2.top-2');
+    expect(floating?.querySelector('button[aria-label="收起侧栏"]')).toBeTruthy();
+    // 标题栏里没有那份副本。
+    expect(controlsHost()?.contains(document.querySelector('button[aria-label="收起侧栏"]'))).toBe(false);
 
-  it('does not split the title bar while the sidebar is collapsed', () => {
-    useShellLayoutStore.setState({ sidebarCollapsed: true });
-    render(
-      <MainLayout
-        sidebar={<div>sidebar</div>}
-        navRailTarget="app"
-        onNavRailSelect={() => {}}
-        headerContent={<span>header</span>}
-      >
-        <div>content</div>
-      </MainLayout>,
-    );
+    fireEvent.click(document.querySelector('button[aria-label="收起侧栏"]')!);
 
-    expect(titleBarProps[0].splitAtSidebar).toBe(false);
+    // 收起：侧栏让出位置，控制条改由标题栏承载（否则窗口左上角空着没入口）。
+    expect(document.querySelector('.fixed.left-2.top-2')).toBeNull();
+    expect(controlsHost()?.querySelector('button[aria-label="展开侧栏"]')).toBeTruthy();
   });
 
   it('宽档钉住摘要时把「正文列左移」写成 CSS 变量，并把内联面挂进对话列', () => {
@@ -206,12 +178,10 @@ describe('MainLayout', () => {
     expect(document.querySelector('[data-testid="summary-panel-surface"]')).toBeTruthy();
   });
 
-  it('routes the sidebar accessory into the bottom of the nav rail, not the title bar', () => {
+  it('routes the sidebar accessory into the floating control strip, not the title bar copy', () => {
     render(
       <MainLayout
         sidebar={<div>sidebar</div>}
-        navRailTarget="app"
-        onNavRailSelect={vi.fn()}
         sidebarAccessory={<button>更新</button>}
       >
         <div>content</div>
@@ -219,12 +189,14 @@ describe('MainLayout', () => {
     );
 
     const toggle = document.querySelector('button[aria-label="收起侧栏"]');
-    const rail = document.querySelector('[data-testid="nav-rail"]');
-    const update = rail?.querySelector('button');
+    const update = Array.from(document.querySelectorAll('button')).find(
+      (button) => button.textContent === '更新',
+    );
 
-    // 更新入口落在图标轨里（Codex 的左下角），标题栏里不再有那份副本。
+    // 更新入口与导航控件同属「全局」一类，一起落在浮在侧栏左上角的控制条里。
     expect(toggle).toBeTruthy();
-    expect(update?.textContent).toBe('更新');
+    expect(update).toBeTruthy();
+    expect(update?.parentElement).toBe(toggle?.parentElement);
     expect(controlsHost()?.contains(update!)).toBe(false);
   });
 
@@ -274,12 +246,13 @@ describe('MainLayout', () => {
     // 恒等变换，侧栏上挂 blur 只有开销没有观感收益 —— 与 PI-Desktop 一致，本仓库把
     // 「**常驻布局表面**（尤其大面积）不得使用 backdrop-filter」当作不变量；
     // 一次性短命浮层、以及滚动容器上的 sticky 头仍可保留（源码契约里列出了唯一豁免）。
-    // 侧栏是窗口面之上的第一层浮起面板（Codex 同构：窗口面是「窗框」，侧栏与内容面
-    // 依次更亮），窗口面只从左侧圆角缺口里露出来。
+    // 侧栏是窗口面之上的第一层面板（窗口面是「窗框」，侧栏与内容面依次更亮）。
     expect(sidebar?.className).toContain('bg-[hsl(var(--sidebar-bg))]');
     expect(sidebar?.className).not.toContain('backdrop-blur');
-    expect(sidebar?.className).toContain('rounded-l-xl');
-    // 圆角缺口已经由 clip-path 取代，分隔线改成侧栏自己的一条 border-r。
+    // 圆角在**内容面**上（左上/左下），侧栏自己保持直角贴窗口边缘 ——
+    // 侧栏若也切圆角，缺口里露出的窗口面会和内容面的缺口连成一条怪异的弧。
+    expect(sidebar?.className).not.toContain('rounded-l-xl');
+    // 分隔线由侧栏自己的一条 border-r 表达。
     expect(sidebar?.className).toContain('border-r');
     expect(sidebar?.className).toContain('border-[hsl(var(--layout-divider))]');
   });
@@ -311,30 +284,18 @@ describe('MainLayout', () => {
     expect(sidebar?.className).not.toContain('bg-[hsl(var(--background))]');
   });
 
-  it('keeps the title bar and the nav rail on one continuous window face', () => {
-    // 顶栏与图标轨**共用** `.app-shell` 的那块窗口面底色，各自一点底色都不画 ——
-    // 它们连成一个 L 形。任何一处自己加 `bg-*`，顶部和侧边就会裂成两个颜色。
-    // 这条用源码级契约钉住：两者的根元素都不许带背景工具类。
-    const rootTagOf = (relativePath: string, anchor: string): string => {
-      const source = readFileSync(join(process.cwd(), relativePath), 'utf8');
-      const anchorIndex = source.indexOf(anchor);
-      expect(anchorIndex, `${relativePath} 里找不到根元素锚点 ${anchor}`).toBeGreaterThan(-1);
-      const open = source.lastIndexOf('<', anchorIndex);
-      const close = source.indexOf('>', anchorIndex);
-      // 注释里允许解释「为什么不画底色」，检查前先摘掉注释行。
-      return source
-        .slice(open, close)
-        .split('\n')
-        .filter((line) => !line.trimStart().startsWith('//'))
-        .join('\n');
-    };
-
-    const titleBarRoot = rootTagOf('src/components/layout/TitleBar.tsx', 'data-app-drag-region');
-    const navRailRoot = rootTagOf('src/components/layout/NavRail.tsx', 'aria-label="主导航"');
-
-    for (const [name, tag] of [['TitleBar', titleBarRoot], ['NavRail', navRailRoot]] as const) {
-      expect(tag, `${name} 的根元素不该自己画底色`).not.toMatch(/\bbg-/);
-    }
+  it('标题栏不再与任何图标轨共用窗口面：它是内容区自己的一块面板', () => {
+    // 旧的全宽顶栏 + 图标轨 L 形窗口面已随外壳回退删除。这里钉住回退结果：
+    // TitleBar 的根元素自带底色与下边线（它属于内容区，不跨侧栏），
+    // 源码里也不再出现「不画底色」的写法。
+    const source = readFileSync(
+      join(process.cwd(), 'src/components/layout/TitleBar.tsx'),
+      'utf8',
+    );
+    expect(source).toContain('bg-[hsl(var(--background))]');
+    expect(source).toContain('border-b');
+    expect(source).not.toContain('data-titlebar-split-divider');
+    expect(source).not.toContain('--titlebar-split');
   });
 
   // 有意的源码级契约：className 断言只覆盖渲染出来的那个值，只有钉住源码文本才能在评审前拦住
@@ -359,7 +320,7 @@ describe('MainLayout', () => {
     expect(residentBlurLines).toEqual([]);
   });
 
-  it('内容面切角只看左边挨着谁：侧栏展开时直角贴边', () => {
+  it('内容面切角只看左边挨着谁：侧栏展开时切左上/左下圆角', () => {
     render(
       <MainLayout sidebar={<div>sidebar</div>}>
         <div>content</div>
@@ -370,15 +331,14 @@ describe('MainLayout', () => {
     const clipped = section?.querySelector('.content-surface');
 
     expect(section?.dataset.contentSurface).toBe('true');
-    // 侧栏展开 → 内容面贴着一块同样是面板的侧栏，直角贴边（Codex 实测：内容面
-    // 左上角是直角，白色从侧栏分隔线那一列直接开始）。这里切圆角会在分隔线旁
-    // 咬出一个露出窗口面的口子，看着像磕坏的一角。
-    expect(section?.dataset.floats).toBe('false');
+    // 侧栏展开 → 内容面左边挨着一整条侧栏，切圆角把窗口面从缺口里露出来，
+    // 读作「内容面浮在窗框上」。这是回退前的旧版构图。
+    expect(section?.dataset.floats).toBe('true');
     // 外层负责圆角形状 + elevation，内层负责 clip-path —— clip-path 会把阴影一起裁掉。
     expect(section?.className).toContain('content-surface-root');
     expect(section?.className).toContain('shadow-elevation-content');
     expect(clipped).toBeTruthy();
-    // 旧的「圆角缺口 + 手写 SVG 弧线」整套已经删除，源码里不该再有那段 SVG。
+    // 圆角由 clip-path 实现，不再有旧版那两段手写 SVG 弧线。
     expect(section?.querySelectorAll('svg[aria-hidden="true"] path')).toHaveLength(0);
   });
 
@@ -414,19 +374,19 @@ describe('MainLayout', () => {
     expect(document.querySelector('section')?.dataset.sidebarDocked).toBe('false');
   });
 
-  it('侧栏收起后内容面左边是窗口面，这时才切左角', () => {
+  it('侧栏收起后内容面左缘就是窗口边缘，不再切角', () => {
     render(
       <MainLayout sidebar={<div>sidebar</div>}>
         <div>content</div>
       </MainLayout>,
     );
 
-    expect(document.querySelector('section')?.dataset.floats).toBe('false');
+    expect(document.querySelector('section')?.dataset.floats).toBe('true');
 
     fireEvent.click(document.querySelector('button[aria-label="收起侧栏"]')!);
 
-    // 左边换成图标轨（窗口面）→ 圆角缺口里露出的窗口面与顶栏连成一片。
-    expect(document.querySelector('section')?.dataset.floats).toBe('true');
+    // 左边没有侧栏了 → 圆角缺口无处可露，直线到底。
+    expect(document.querySelector('section')?.dataset.floats).toBe('false');
   });
 
   it('浏览器形态不切角（内容面贴满视口）', () => {
@@ -437,8 +397,6 @@ describe('MainLayout', () => {
         <div>content</div>
       </MainLayout>,
     );
-
-    fireEvent.click(document.querySelector('button[aria-label="收起侧栏"]')!);
 
     expect(document.querySelector('section')?.dataset.floats).toBe('false');
   });
@@ -467,7 +425,7 @@ describe('MainLayout', () => {
     expect(document.querySelector('section')?.dataset.floats).toBe('false');
   });
 
-  it('pins the narrow-screen drawer below the title bar so the controls stay clickable', () => {
+  it('narrow drawer spans the full viewport and carries its own control strip', () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
 
     render(
@@ -476,56 +434,20 @@ describe('MainLayout', () => {
       </MainLayout>,
     );
 
+    // 抽屉在导航发生后会自动收起，所以这里点按钮打开它（模拟用户操作）。
+    fireEvent.click(document.querySelector('button[aria-label="展开侧栏"]')!);
+
     const aside = document.querySelector('aside');
-    expect(aside?.className).toContain('top-12');
-    expect(aside?.className).toContain('bottom-0');
-    // 控制条只有标题栏里那一份 —— 抽屉不再复制（原先是为了盖住标题栏才复制的）。
-    expect(document.querySelectorAll('aside button[aria-label$="侧栏"]')).toHaveLength(0);
+    // 抽屉盖满视口高度：标题栏回到内容区之后，顶部没有一条需要让开的全宽顶栏。
+    expect(aside?.className).toContain('inset-y-0');
+    expect(aside?.className).not.toContain('top-12');
+    // 抽屉盖住了标题栏，所以收起按钮在抽屉内部渲染一份；关抽屉时标题栏那份
+    // 才是唯一入口（见下一条用例），同名按钮不会同时出现两次。
+    expect(document.querySelectorAll('aside button[aria-label$="侧栏"]')).toHaveLength(1);
     expect(document.querySelectorAll('button[aria-label$="侧栏"]')).toHaveLength(1);
   });
 
-  it('renders the nav rail only when the app supplies a target and a handler', () => {
-    const { unmount } = render(
-      <MainLayout sidebar={<div>sidebar</div>}>
-        <div>content</div>
-      </MainLayout>,
-    );
-    expect(document.querySelector('[data-testid="nav-rail"]')).toBeNull();
-    unmount();
-
-    render(
-      <MainLayout sidebar={<div>sidebar</div>} navRailTarget="todo" onNavRailSelect={vi.fn()}>
-        <div>content</div>
-      </MainLayout>,
-    );
-    const rail = document.querySelector('[data-testid="nav-rail"]');
-    expect(rail?.getAttribute('data-active')).toBe('todo');
-    // 导航栏在侧栏之前 —— 它是最左边的顶层导航。
-    expect(rail?.nextElementSibling?.tagName).toBe('ASIDE');
-  });
-
-  it('hides the rail on narrow and moves its entries into the drawer', () => {
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
-
-    render(
-      <MainLayout sidebar={<div>sidebar</div>} navRailTarget="todo" onNavRailSelect={vi.fn()}>
-        <div>content</div>
-      </MainLayout>,
-    );
-
-    // 图标轨是桌面解法：它常驻的 56px 在窄屏上是纯损耗 —— 390px 的手机只剩 334px
-    // 给内容。窄屏下整条轨不渲染，顶层视图切换与页脚三项改由抽屉承载。
-    expect(document.querySelector('[data-testid="nav-rail"]')).toBeNull();
-
-    const aside = document.querySelector('aside');
-    expect(aside?.querySelector('[data-testid="narrow-nav-switcher"]')?.getAttribute('data-active')).toBe('todo');
-    expect(aside?.querySelector('[data-testid="narrow-nav-footer"]')?.getAttribute('data-active')).toBe('todo');
-    // 抽屉内三段：分段切换器在最上、上下文侧栏居中、页脚钉在最下。
-    expect(aside?.firstElementChild?.getAttribute('data-testid')).toBe('narrow-nav-switcher');
-    expect(aside?.lastElementChild?.getAttribute('data-testid')).toBe('narrow-nav-footer');
-  });
-
-  it('keeps the narrow drawer chrome-free when the app supplies no nav target', () => {
+  it('narrow drawer closed leaves the sidebar toggle in the content title bar only', () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
 
     render(
@@ -534,9 +456,9 @@ describe('MainLayout', () => {
       </MainLayout>,
     );
 
-    const aside = document.querySelector('aside');
-    expect(aside?.querySelector('[data-testid="narrow-nav-switcher"]')).toBeNull();
-    expect(aside?.querySelector('[data-testid="narrow-nav-footer"]')).toBeNull();
+    expect(document.querySelectorAll('aside button[aria-label$="侧栏"]')).toHaveLength(0);
+    expect(controlsHost()?.querySelector('button[aria-label="展开侧栏"]')).toBeTruthy();
+    expect(document.querySelectorAll('button[aria-label$="侧栏"]')).toHaveLength(1);
   });
 
   it('keeps the sidebar width fixed when the window is maximized or restored', () => {
@@ -560,7 +482,7 @@ describe('MainLayout', () => {
 
   it('resizes the sidebar by pointer delta, so the divider never jumps on drag start', () => {
     render(
-      <MainLayout sidebar={<div>sidebar</div>} navRailTarget="app" onNavRailSelect={vi.fn()}>
+      <MainLayout sidebar={<div>sidebar</div>}>
         <div>content</div>
       </MainLayout>,
     );
@@ -568,15 +490,14 @@ describe('MainLayout', () => {
     const sidebar = document.querySelector('aside') as HTMLElement;
     expect(sidebar.style.width).toBe('300px');
 
-    // 侧栏左边隔着 56px 图标轨：指针落在分隔线上时 clientX ≈ 356，而不是 300。
-    // 拖拽按增量计算，按下不移动时宽度必须纹丝不动（旧实现直接拿 clientX 当宽度，
-    // 第一次 mousemove 就把侧栏顶宽 ~56px）。
+    // 拖拽按增量计算：按下不移动时宽度必须纹丝不动。指针落在分隔线上时
+    // clientX ≈ 300（侧栏左缘就是窗口边缘）。
     const handle = sidebar.querySelector('.cursor-col-resize') as HTMLElement;
-    fireEvent.mouseDown(handle, { clientX: 356 });
-    fireEvent.mouseMove(document, { clientX: 356 });
+    fireEvent.mouseDown(handle, { clientX: 300 });
+    fireEvent.mouseMove(document, { clientX: 300 });
     expect(sidebar.style.width).toBe('300px');
 
-    fireEvent.mouseMove(document, { clientX: 396 });
+    fireEvent.mouseMove(document, { clientX: 340 });
     expect(sidebar.style.width).toBe('340px');
 
     fireEvent.mouseUp(document);
@@ -586,7 +507,7 @@ describe('MainLayout', () => {
 
   it('highlights the whole sidebar divider while interacting, including its ends', () => {
     render(
-      <MainLayout sidebar={<div>sidebar</div>} navRailTarget="app" onNavRailSelect={vi.fn()}>
+      <MainLayout sidebar={<div>sidebar</div>}>
         <div>content</div>
       </MainLayout>,
     );
@@ -600,7 +521,7 @@ describe('MainLayout', () => {
     expect(highlight.className).not.toContain('top-[var(--radius-content)]');
     expect(highlight.className).toContain('group-hover:bg-primary/22');
 
-    fireEvent.mouseDown(handle, { clientX: 356 });
+    fireEvent.mouseDown(handle, { clientX: 300 });
     expect(highlight.className).toContain('bg-primary/45');
 
     fireEvent.mouseUp(document);

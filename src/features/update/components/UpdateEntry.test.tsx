@@ -77,25 +77,21 @@ describe('UpdateEntry', () => {
     expect(mockUpdaterState.startUpdate).toHaveBeenCalledTimes(1);
   });
 
-  it('桌面形态是强调色圆 + 反色图标,名称走 aria-label', async () => {
+  it('桌面形态是控制条里的紧凑按钮：图标 + 文字，名称与文案一致', async () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
     mockUpdaterState.stage = 'available';
 
     render(<UpdateEntry />);
 
     const button = screen.getByRole('button', { name: '更新' });
-    // 图标格不露文字，可访问名由 aria-label 承担。
-    expect(button.textContent).toBe('');
-    expect(button.className).toContain('h-10');
-    expect(button.className).toContain('w-10');
-    // 圆形底走强调色 token（Codex 的蓝圆），图标取反色前景。
-    const circle = button.querySelector('span');
-    expect(circle?.className).toContain('rounded-full');
-    expect(circle?.className).toContain('bg-primary');
-    expect(circle?.className).toContain('text-primary-foreground');
+    // 与侧栏左上角的导航控件同一档尺寸（28px 高），文字直接露出。
+    expect(button.textContent).toBe('更新');
+    expect(button.className).toContain('h-7');
+    // 不再铺强调色实心圆（那是图标轨形态）。
+    expect(button.querySelector('span.rounded-full')).toBeNull();
   });
 
-  it('下载阶段桌面格显示与相邻图标同尺寸的进度环,百分比走 aria-label 与 tooltip', async () => {
+  it('下载阶段桌面形态显示与相邻图标同尺寸的进度环,百分比走 aria-label 与 tooltip', async () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
     mockUpdaterState.stage = 'downloading';
     mockUpdaterState.progress = { totalBytes: 100, downloadedBytes: 42 };
@@ -106,23 +102,10 @@ describe('UpdateEntry', () => {
     expect(button.disabled).toBe(true);
     const ring = screen.getByRole('progressbar', { name: '更新下载进度' });
     expect(ring.getAttribute('aria-valuenow')).toBe('42');
-    // 环与图标轨邻居同尺寸(18px),环心不放文字 —— 图标格里没有任何文字。
+    // 环与相邻图标同尺寸(18px)。
     expect(ring.style.width).toBe('18px');
-    expect(button.textContent).toBe('');
     // 精确百分比在 tooltip 里。
     expect(screen.getByText('正在下载更新 42%')).toBeTruthy();
-  });
-
-  it('下载阶段窄屏行保留文字百分比', async () => {
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
-    mockUpdaterState.stage = 'downloading';
-    mockUpdaterState.progress = { totalBytes: 100, downloadedBytes: 42 };
-
-    render(<UpdateEntry />);
-
-    const button = screen.getByRole('button', { name: '下载中 42%' });
-    expect(button.textContent).toBe('下载中 42%');
-    expect(screen.getByRole('progressbar', { name: '更新下载进度' }).getAttribute('aria-valuenow')).toBe('42');
   });
 
   it('总量未知时环进入不确定态,不显示假百分比', async () => {
@@ -133,7 +116,7 @@ describe('UpdateEntry', () => {
     render(<UpdateEntry />);
 
     const button = screen.getByRole('button', { name: '下载中' });
-    expect(button.textContent).toBe('');
+    expect(button.textContent).toBe('下载中');
     expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBeNull();
   });
 
