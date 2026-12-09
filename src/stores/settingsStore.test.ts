@@ -11,6 +11,7 @@ const {
   getConfigMock,
   setBrowserControlMock,
   setCompactAiOutputMock,
+  setDebugLoggingMock,
   setDefaultAgentKindMock,
   setDefaultOpenTargetMock,
   setImmediateRunModeMock,
@@ -36,6 +37,8 @@ const {
     },
     theme: 'System',
     compact_ai_output: false,
+    developer_mode: false,
+    debug_logging: false,
     default_open_target: 'file_explorer',
     notifications: {
       system_enabled: true,
@@ -49,6 +52,7 @@ const {
     updateAgentConfigMock: vi.fn<(agentKind: string, config: Record<string, unknown>) => Promise<void>>(),
     deleteModelProviderMock: vi.fn<(providerId: string) => Promise<void>>(),
     setCompactAiOutputMock: vi.fn<(enabled: boolean) => Promise<void>>(),
+    setDebugLoggingMock: vi.fn<(enabled: boolean) => Promise<void>>(),
     setNotificationSettingsMock: vi.fn<(settings: Record<string, unknown>) => Promise<void>>(),
     setDefaultOpenTargetMock: vi.fn<(target: string) => Promise<void>>(),
     setImmediateRunModeMock: vi.fn<(mode: string) => Promise<void>>(),
@@ -65,6 +69,7 @@ vi.mock('../lib/facades/daemon-facade', () => ({
       setDefaultAgentKind: setDefaultAgentKindMock,
       updateAgentConfig: updateAgentConfigMock,
       setCompactAiOutput: setCompactAiOutputMock,
+      setDebugLogging: setDebugLoggingMock,
       setNotificationSettings: setNotificationSettingsMock,
       setDefaultOpenTarget: setDefaultOpenTargetMock,
       setImmediateRunMode: setImmediateRunModeMock,
@@ -126,6 +131,13 @@ describe('settings store agent config actions', () => {
 
     expect(setCompactAiOutputMock).toHaveBeenCalledWith(true);
     expect(useSettingsStore.getState().config?.compact_ai_output).toBe(true);
+  });
+
+  it('persists the debug logging preference', async () => {
+    await useSettingsStore.getState().setDebugLogging(true);
+
+    expect(setDebugLoggingMock).toHaveBeenCalledWith(true);
+    expect(useSettingsStore.getState().config?.debug_logging).toBe(true);
   });
 
   it('persists the default project open target', async () => {

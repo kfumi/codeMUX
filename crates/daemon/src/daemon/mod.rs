@@ -95,6 +95,7 @@ impl DaemonState {
         crate::toolchain::init(roots.resource_dir.as_deref());
         let conn = crate::db::initialize(&roots)?;
         let config = crate::config::load_config(&roots);
+        crate::logging::set_debug_logging_enabled(config.debug_logging);
         Ok(Self {
             app: Arc::new(crate::AppState {
                 db: std::sync::Mutex::new(conn),

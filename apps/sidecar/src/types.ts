@@ -114,6 +114,7 @@ export type SidecarCommand =
   | { type: 'rewind_files'; sessionId: string; requestId: string; providerMessageId: string }
   | { type: 'rewind_conversation'; sessionId: string; requestId: string; entryId?: string; providerMessageId?: string; providerMessageTurnOrdinal?: number }
   | { type: 'update_permissions'; sessionId?: string; agentKind?: string; permissionConfig?: SidecarPermissionConfig; planMode?: AgentPlanMode }
+  | { type: 'set_debug_logging'; enabled: boolean }
   | { type: 'enrich_attachments'; requestId: string; attachments: AgentInputAttachment[]; protocol: 'anthropic' | 'openai_compatible'; apiKey: string; baseUrl: string; model: string }
   | { type: 'send_input'; sessionId?: string; prompt: string; displayContent?: string; inputPayload?: AgentInputPayload; delivery?: 'steer'; requestId?: string }
   | { type: 'reset_session'; sessionId: string }

@@ -553,6 +553,12 @@ pub struct AppConfig {
     pub agent_configs: AgentConfigs,
     #[serde(default = "default_false")]
     pub compact_ai_output: bool,
+    /// 设置页「调试日志」开关:daemon debug 日志 + sidecar 逐条消息日志。
+    #[serde(default)]
+    pub debug_logging: bool,
+    /// 设置页「开发者模式」开关(关于页):目前控制调试入口的可见性。
+    #[serde(default)]
+    pub developer_mode: bool,
     #[serde(default = "default_immediate_run_mode")]
     pub immediate_run_mode: String,
     #[serde(default = "default_open_target")]
@@ -596,7 +602,9 @@ impl Default for AppConfig {
             agent_defaults: AgentDefaults::default(),
             agent_configs: AgentConfigs::default(),
             compact_ai_output: false,
+            debug_logging: false,
             immediate_run_mode: default_immediate_run_mode(),
+            developer_mode: false,
             default_open_target: default_open_target(),
             notifications: NotificationSettings::default(),
             git: GitSettingsConfig::default(),
@@ -631,7 +639,9 @@ mod tests {
         assert_eq!(config.agent_configs.claude_code.executable_mode, "auto");
         assert!(config.agent_configs.claude_code.resume_sessions);
         assert!(!config.compact_ai_output);
+        assert!(!config.debug_logging);
         assert_eq!(config.immediate_run_mode, "steer");
+        assert!(!config.developer_mode);
     }
 
     #[test]

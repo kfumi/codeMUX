@@ -31,7 +31,9 @@ const baseConfig: AppConfig = {
     gemini_cli: {},
     opencode: {},
   },
+  developer_mode: false,
   compact_ai_output: false,
+  debug_logging: false,
   default_open_target: 'git_bash',
   notifications: {
     system_enabled: true,
@@ -80,6 +82,7 @@ describe('GeneralSettings', () => {
 
     expect(setImmediateRunModeMock).toHaveBeenCalledWith('interrupt');
   });
+
 
   it('桌面壳形态展示配置文件路径(壳桥提供应用数据目录)', async () => {
     render(<GeneralSettings />);

@@ -20,6 +20,12 @@ export const config = {
   setCompactAiOutput: async (enabled: boolean) => {
     await (await ensureDaemonClient()).patchAppConfig({ compactAiOutput: enabled });
   },
+  setDebugLogging: async (enabled: boolean) => {
+    await (await ensureDaemonClient()).patchAppConfig({ debugLogging: enabled });
+  },
+  setDeveloperMode: async (enabled: boolean) => {
+    await (await ensureDaemonClient()).patchAppConfig({ developerMode: enabled });
+  },
   setImmediateRunMode: async (mode: import('../../../types/provider').ImmediateRunMode) => {
     await (await ensureDaemonClient()).patchAppConfig({ immediateRunMode: mode });
   },

@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { EnsureSessionCommand, SidecarCommand } from './types.js';
 import { SessionRuntime } from './claudeRuntime.js';
+import { setClaudeDebugLogging } from './claudeDebugLog.js';
 import { CodexAppServerRuntime } from './codexAppServerRuntime.js';
 import { createOpenCodeSidecarRuntime } from './opencodeSidecarRuntime.js';
 import { createPiSidecarRuntime } from './piSidecarRuntime.js';
@@ -462,6 +463,15 @@ export function createSidecarCommandDispatcher(options: SidecarCommandDispatcher
             }
           });
         runtimePendingResponses.set(responseKey, responseTask);
+        return;
+      }
+      case 'set_debug_logging': {
+        // 设置页「调试日志」开关的热切换路径(daemon 存量 sidecar 不重启)。
+        try {
+          setClaudeDebugLogging(cmd.enabled);
+        } catch (error) {
+          emitError(error);
+        }
         return;
       }
       case 'shutdown': {

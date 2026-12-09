@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useDaemonConnectionStore } from '../../stores/daemonConnectionStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 // 静态导入:如果在 it() 内 await import,首次模块图加载会计入测试超时(15s)。
 import { AboutSettings } from './AboutSettings';
 
@@ -35,6 +36,27 @@ vi.mock('../../features/update/UpdaterProvider', () => ({
   useUpdaterContext: () => mockUpdaterContext,
 }));
 
+const shellFacadeMock = vi.hoisted(() => ({
+  getLogDirectory: vi.fn(async () => 'D:\\CodeMUX\\logs'),
+  openInExplorer: vi.fn(async () => undefined),
+  toggleDevtools: vi.fn(async () => undefined),
+}));
+
+vi.mock('../../lib/facades/shell-facade', () => ({ shellFacade: shellFacadeMock }));
+
+/** 诊断/开发者模式用例共用的最小 config，差异字段由用例覆写。 */
+const aboutConfig = (overrides: Record<string, unknown> = {}) => ({
+  model_providers: [],
+  active_provider_id: null,
+  agent_defaults: { default_agent_kind: 'claude_code' },
+  agent_configs: { claude_code: {}, codex: {}, gemini_cli: {}, opencode: {} },
+  compact_ai_output: false,
+  debug_logging: false,
+  developer_mode: false,
+  theme: 'System',
+  ...overrides,
+});
+
 describe('AboutSettings', () => {
   beforeEach(() => {
     // 自动更新是壳独占能力:下面的用例断言桌面壳行为。
@@ -53,6 +75,47 @@ describe('AboutSettings', () => {
   afterEach(() => {
     cleanup();
   });
+
+  it('诊断分区提供调试日志开关,点击后写回 store', () => {
+    const setDebugLogging = vi.fn();
+    useSettingsStore.setState({
+      config: aboutConfig(),
+      setDebugLogging,
+    } as Partial<ReturnType<typeof useSettingsStore.getState>>);
+
+    render(<AboutSettings />);
+
+    expect(screen.getByText('调试日志')).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('调试日志'));
+    expect(setDebugLogging).toHaveBeenCalledWith(true);
+  });
+
+  it('开发者模式开启后显示「打开控制台」并调用壳桥', () => {
+    const setDeveloperMode = vi.fn();
+    useSettingsStore.setState({
+      config: aboutConfig({ developer_mode: true }),
+      setDeveloperMode,
+    } as Partial<ReturnType<typeof useSettingsStore.getState>>);
+
+    render(<AboutSettings />);
+
+    expect(screen.getByText('开发者模式')).toBeTruthy();
+    expect(screen.getByText('打开控制台')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '打开控制台' }));
+    expect(shellFacadeMock.toggleDevtools).toHaveBeenCalledTimes(1);
+  });
+
+  it('开发者模式关闭时不显示控制台入口', () => {
+    useSettingsStore.setState({
+      config: aboutConfig(),
+    } as Partial<ReturnType<typeof useSettingsStore.getState>>);
+
+    render(<AboutSettings />);
+
+    expect(screen.getByText('开发者模式')).toBeTruthy();
+    expect(screen.queryByText('打开控制台')).toBeNull();
+  });
+
 
   it('点击检查更新时调用交互式更新检查', async () => {
     render(<AboutSettings />);

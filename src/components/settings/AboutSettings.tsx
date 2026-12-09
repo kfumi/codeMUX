@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ExternalLink, Github } from 'lucide-react';
+import { ExternalLink, FolderOpen, Github } from 'lucide-react';
 
 import { desktopBridge } from '@/lib/desktop-bridge';
 import { shellFacade } from '@/lib/facades/shell-facade';
@@ -7,6 +7,7 @@ import { useUpdaterContext } from '@/features/update/UpdaterProvider';
 import { UpdateInstallGuideDialog } from '@/features/update/components/UpdateInstallGuideDialog';
 import { getUpdateEntryView, getUpdatePercent, formatBytes } from '@/features/update/updateDisplay';
 import { useHostCapabilities } from '@/hooks/useHostCapabilities';
+import { useSettingsStore } from '@/stores/settingsStore';
 import { cn } from '@/lib/utils';
 import { Button } from '../ui/button';
 import { ConfirmDialog } from '../ui/confirm-dialog';
@@ -18,7 +19,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '../ui/dialog';
-import { SETTINGS_CARD_CLASS, SettingsCard, SettingsSection } from './SettingsRow';
+import { Switch } from '../ui/switch';
+import { SETTINGS_CARD_CLASS, SettingsCard, SettingsRow, SettingsSection } from './SettingsRow';
 
 interface AppInfo {
   name: string;
@@ -43,12 +45,17 @@ export function AboutSettings() {
   const { stage, version, progress, error: updateError, checkForUpdates, startUpdate, installUpdate } = useUpdaterContext();
   // 自动更新是壳独占能力(与 UpdateEntry 同一判据):浏览器/移动形态隐藏入口。
   const capabilities = useHostCapabilities();
+  // 诊断与开发者开关:配置存 daemon(debug_logging / developer_mode),热生效。
+  const debugLogging = useSettingsStore((state) => state.config?.debug_logging ?? false);
+  const setDebugLogging = useSettingsStore((state) => state.setDebugLogging);
+  const developerMode = useSettingsStore((state) => state.config?.developer_mode ?? false);
+  const setDeveloperMode = useSettingsStore((state) => state.setDeveloperMode);
+  const [logDir, setLogDir] = useState('');
   const canUpdate = capabilities.has('updater');
   const isCheckingForUpdates = stage === 'checking';
   const isUpdateActive = stage === 'checking'
     || stage === 'downloading'
     || stage === 'installing';
-
   useEffect(() => {
     // 应用版本走壳桥 currentVersion(工单 09 终态);桥缺失(纯 Web)时保持占位符。
     desktopBridge?.currentVersion()
@@ -56,6 +63,8 @@ export function AboutSettings() {
         setInfo({ name: 'CodeMUX', version });
       })
       .catch(() => {});
+    // 「打开日志目录」需要日志目录路径;浏览器形态没有壳桥,留空并隐藏该按钮。
+    shellFacade.getLogDirectory().then(setLogDir).catch(() => {});
   }, []);
   // 更新进度区:此前本页只在 stage 上把「检查更新」按钮置灰,downloading /
   // installing / error 一个都不渲染 —— 从关于页点「开始下载」后确认框一关,
@@ -101,6 +110,45 @@ export function AboutSettings() {
           <InfoRow label="系统架构" value={getArchInfo()} />
         </SettingsCard>
       </SettingsSection>
+
+      {/* 诊断:调试日志开关 + 日志目录入口(参考 Codex 关于页布局) */}
+      <SettingsSection label="诊断">
+        <SettingsCard>
+          <SettingsRow
+            inlineControl
+            label="调试日志"
+            description="逐条记录消息流与 daemon 调试事件，排查问题时开启"
+            control={
+              <Switch
+                aria-label="调试日志"
+                checked={debugLogging}
+                onCheckedChange={(checked) => {
+                  void setDebugLogging(checked);
+                }}
+              />
+            }
+          />
+          {logDir && (
+            <SettingsRow
+              label="日志目录"
+              description="daemon 与渲染层的滚动日志文件所在位置"
+              control={
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  onClick={() => {
+                    shellFacade.openInExplorer(logDir).catch(() => {});
+                  }}
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  打开目录
+                </Button>
+              }
+            />
+          )}
+        </SettingsCard>
+      </SettingsSection>
+
 
       {/* 更新状态:下载进度 / 待安装指引 / 失败原因(此前本页完全没有反馈) */}
       {showUpdateStatus && updateView && (
@@ -175,6 +223,43 @@ export function AboutSettings() {
           </SettingsCard>
         </SettingsSection>
       )}
+
+      {/* 开发者:模式开关(持久化到 daemon config)+ 壳控制台入口 */}
+      <SettingsSection label="开发者">
+        <SettingsCard>
+          <SettingsRow
+            inlineControl
+            label="开发者模式"
+            description="显示调试与诊断入口，供排查问题使用"
+            control={
+              <Switch
+                aria-label="开发者模式"
+                checked={developerMode}
+                onCheckedChange={(checked) => {
+                  void setDeveloperMode(checked);
+                }}
+              />
+            }
+          />
+          {developerMode && (
+            <SettingsRow
+              label="开发者工具"
+              description="打开 Electron 渲染进程控制台"
+              control={
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  onClick={() => {
+                    void shellFacade.toggleDevtools();
+                  }}
+                >
+                  打开控制台
+                </Button>
+              }
+            />
+          )}
+        </SettingsCard>
+      </SettingsSection>
 
       {/* Links */}
       <SettingsSection label="链接">

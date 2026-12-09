@@ -30,6 +30,35 @@ pub const MAX_LOG_TOTAL_BYTES: u64 = 20 * 1024 * 1024;
 /// 后台清理延迟:不跟启动/跨天路径抢 IO。
 pub const PRUNE_DELAY: Duration = Duration::from_secs(3);
 
+/// daemon 日志级别:默认 Info,`CODEMUX_LOG_LEVEL=debug|trace` 可放宽。
+/// 这是排障杠杆——sidecar_stderr 里未特判的行记在 debug 级,默认上限下
+/// 整体消失;环境变量缺失或值不认识时静默回落 Info,初始化绝不拖垮启动。
+fn max_level_from_env() -> log::LevelFilter {
+    match std::env::var("CODEMUX_LOG_LEVEL").as_deref() {
+        Ok("debug") => log::LevelFilter::Debug,
+        Ok("trace") => log::LevelFilter::Trace,
+        _ => log::LevelFilter::Info,
+    }
+}
+
+/// 设置页「调试日志」开关的进程内镜像:`config.debug_logging` 加载/切换时写入。
+/// `log::max_level` 是静态分发闸门——只把 logger 的 enabled 放宽而不提升
+/// max_level,debug 记录仍会被 max_level 短路,所以两处必须同时改。
+static DEBUG_LOGGING_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// 「调试日志」开关当前是否打开。
+pub fn debug_logging_enabled() -> bool {
+    DEBUG_LOGGING_ENABLED.load(Ordering::SeqCst)
+}
+
+/// 切换「调试日志」开关:同步放宽/收紧 daemon 日志级别上限。
+/// 与环境变量杠杆并存——环境变量优先级更高(env 放宽后关开关不会收紧)。
+pub fn set_debug_logging_enabled(enabled: bool) {
+    DEBUG_LOGGING_ENABLED.store(enabled, Ordering::SeqCst);
+    if enabled && log::max_level() < log::LevelFilter::Debug {
+        log::set_max_level(log::LevelFilter::Debug);
+    }
+}
 type Clock = Box<dyn Fn() -> String + Send + Sync>;
 
 fn today() -> String {
@@ -350,7 +379,7 @@ impl log::Log for DailyFileLogger {
 pub fn init_file(log_dir: &Path) {
     let logger = DailyFileLogger::new(log_dir.to_path_buf(), LOG_KEEP_DAYS);
     let _ = log::set_boxed_logger(Box::new(logger));
-    log::set_max_level(log::LevelFilter::Info);
+    log::set_max_level(max_level_from_env());
 }
 
 /// 安装 stderr 日志(mcp-control 子命令等短生命周期路径)。
@@ -378,7 +407,7 @@ pub fn init_stderr() {
     }
 
     let _ = log::set_boxed_logger(Box::new(StderrLogger));
-    log::set_max_level(log::LevelFilter::Info);
+    log::set_max_level(max_level_from_env());
 }
 
 #[cfg(test)]
@@ -542,5 +571,30 @@ mod tests {
         assert_eq!(date_of("daemon-stderr.log"), None);
         assert_eq!(date_of("daemon.log"), None);
         assert_eq!(date_of("renderer-2026-01-05.log"), None);
+    }
+
+    #[test]
+    fn log_level_respects_codemux_log_level_env() {
+        // 一条测试串行覆盖全部取值:并行测试并发改全局 env 会互相踩踏。
+        std::env::set_var("CODEMUX_LOG_LEVEL", "debug");
+        assert_eq!(max_level_from_env(), log::LevelFilter::Debug);
+        std::env::set_var("CODEMUX_LOG_LEVEL", "trace");
+        assert_eq!(max_level_from_env(), log::LevelFilter::Trace);
+        std::env::set_var("CODEMUX_LOG_LEVEL", "bogus");
+        assert_eq!(max_level_from_env(), log::LevelFilter::Info);
+        std::env::remove_var("CODEMUX_LOG_LEVEL");
+        assert_eq!(max_level_from_env(), log::LevelFilter::Info);
+    }
+
+    #[test]
+    fn set_debug_logging_enabled_raises_max_level() {
+        let original = log::max_level();
+        set_debug_logging_enabled(true);
+        assert!(debug_logging_enabled());
+        assert!(log::max_level() >= log::LevelFilter::Debug);
+        set_debug_logging_enabled(false);
+        assert!(!debug_logging_enabled());
+        // 恢复测试进程的全局日志级别,避免影响其他测试。
+        log::set_max_level(original);
     }
 }

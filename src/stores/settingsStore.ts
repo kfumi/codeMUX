@@ -45,6 +45,8 @@ interface SettingsState {
   fetchConfig: () => Promise<void>;
   setTheme: (theme: Theme) => Promise<void>;
   setCompactAiOutput: (enabled: boolean) => Promise<void>;
+  setDebugLogging: (enabled: boolean) => Promise<void>;
+  setDeveloperMode: (enabled: boolean) => Promise<void>;
   setImmediateRunMode: (mode: ImmediateRunMode) => Promise<void>;
   setAttachmentEnrichment: (enrichment: ImageRecognitionConfig) => Promise<void>;
   setDefaultOpenTarget: (target: OpenTarget) => Promise<void>;
@@ -63,6 +65,38 @@ interface SettingsState {
   getDefaultAgentKind: () => AgentKind;
   setDefaultAgentKind: (agentKind: AgentKind) => Promise<void>;
   updateAgentConfig: <T extends keyof AgentConfigMap>(agentKind: T, config: AgentConfigUpdateMap[T]) => Promise<void>;
+}
+
+type SettingsSet = (
+  partial: Partial<SettingsState> | ((state: SettingsState) => Partial<SettingsState>),
+) => void;
+type SettingsGet = () => SettingsState;
+
+/**
+ * 通用乐观更新：先把新值落进本地 config，写入 daemon 失败时回滚旧值并记录
+ * error。compact_ai_output / debug_logging / developer_mode 这类布尔开关共用
+ * 同一个「乐观更新 + 失败回滚」形状，抽到这里避免逐字段复制。
+ */
+async function optimisticUpdate<K extends keyof AppConfig>(
+  set: SettingsSet,
+  get: SettingsGet,
+  key: K,
+  value: AppConfig[K],
+  persist: (value: AppConfig[K]) => Promise<void>,
+): Promise<void> {
+  const previous = get().config?.[key];
+  set((state) => ({
+    config: state.config ? ({ ...state.config, [key]: value } as AppConfig) : state.config,
+    error: null,
+  }));
+  try {
+    await persist(value);
+  } catch (error) {
+    set((state) => ({
+      config: state.config ? ({ ...state.config, [key]: previous } as AppConfig) : state.config,
+      error: String(error),
+    }));
+  }
 }
 
 export const useSettingsStore = create<SettingsState>((set, get) => ({
@@ -113,19 +147,17 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   setCompactAiOutput: async (enabled: boolean) => {
-    const previous = get().config?.compact_ai_output ?? false;
-    set((state) => ({
-      config: state.config ? { ...state.config, compact_ai_output: enabled } : state.config,
-      error: null,
-    }));
-    try {
-      await daemonFacade.config.setCompactAiOutput(enabled);
-    } catch (error) {
-      set((state) => ({
-        config: state.config ? { ...state.config, compact_ai_output: previous } : state.config,
-        error: String(error),
-      }));
-    }
+    await optimisticUpdate(set, get, 'compact_ai_output', enabled, (value) =>
+      daemonFacade.config.setCompactAiOutput(value));
+  },
+  setDebugLogging: async (enabled: boolean) => {
+    await optimisticUpdate(set, get, 'debug_logging', enabled, (value) =>
+      daemonFacade.config.setDebugLogging(value));
+  },
+
+  setDeveloperMode: async (enabled: boolean) => {
+    await optimisticUpdate(set, get, 'developer_mode', enabled, (value) =>
+      daemonFacade.config.setDeveloperMode(value));
   },
 
   setImmediateRunMode: async (mode: ImmediateRunMode) => {

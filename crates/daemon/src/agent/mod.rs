@@ -77,6 +77,23 @@ impl SidecarHandle {
     }
 }
 
+/// 向所有存活 sidecar 广播 `set_debug_logging`(设置页开关热生效)。
+/// 正在退出的 sidecar 发送失败不算错误,只留 debug 痕迹。
+pub async fn broadcast_sidecar_debug_logging(
+    agent_state: &session_lifecycle::AgentState,
+    enabled: bool,
+) {
+    // 命令 JSON 用 serde 构造,与仓内其他 sidecar 命令的构造方式保持一致。
+    let command =
+        serde_json::json!({ "type": "set_debug_logging", "enabled": enabled }).to_string();
+    let sidecars = agent_state.sidecars.lock().await;
+    for handle in sidecars.values() {
+        if let Err(error) = handle.send_command(&command).await {
+            debug!(target: "agent", "set_debug_logging broadcast failed: {}", error);
+        }
+    }
+}
+
 fn build_environment() -> BuildEnvironment {
     if cfg!(debug_assertions) {
         BuildEnvironment::Development
@@ -167,6 +184,35 @@ fn normalize_windows_verbatim_path(path: PathBuf) -> PathBuf {
     path
 }
 
+/// sidecar stderr 一行的日志去向。
+enum SidecarStderrLevel {
+    /// 已知的 abort 清理噪音：进捕获缓冲但不进日志。
+    Suppressed,
+    Info,
+    Warn,
+    Debug,
+}
+
+/// sidecar stderr 行分级。`[claude-debug]`（CODEMUX_MESSAGE_DEBUG 调试行）
+/// 必须提升为 info：daemon 日志上限默认 Info，debug 级会整体消失——调试
+/// 开关「开了像没开」的根因之一。标签与 sidecar 的 `claudeDebugLog.ts` 同步维护。
+fn classify_sidecar_stderr_line(line: &str) -> SidecarStderrLevel {
+    if line.contains("Stream closed") || line.contains("Error in hook callback") {
+        return SidecarStderrLevel::Suppressed;
+    }
+    if line.contains("[claude-debug]")
+        || line.contains("[codex][compact")
+        || line.contains("[opencode-task]")
+        || line.contains("[perf]")
+    {
+        return SidecarStderrLevel::Info;
+    }
+    if line.to_ascii_lowercase().contains("error") {
+        return SidecarStderrLevel::Warn;
+    }
+    SidecarStderrLevel::Debug
+}
+
 /// Spawn the sidecar process and return a handle + event receiver.
 ///
 /// Events are raw JSON strings (one per line) from the sidecar's stdout.
@@ -204,7 +250,11 @@ pub async fn spawn_sidecar(
             command.env("PATH", path);
         }
     }
-
+    if crate::logging::debug_logging_enabled() {
+        // 设置页「调试日志」开关:给 sidecar 注入逐条消息日志的环境变量。
+        // 新 spawn 的 sidecar 立即生效;存量 sidecar 由 set_debug_logging 命令热切换。
+        command.env("CODEMUX_MESSAGE_DEBUG", "1");
+    }
     let mut child = command.spawn().map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
             return missing_node_prerequisite_error(
@@ -289,19 +339,19 @@ pub async fn spawn_sidecar(
                 }
             }
 
-            if line.contains("Stream closed") || line.contains("Error in hook callback") {
-                debug!(target: "sidecar_stderr", "(suppressed abort cleanup) {}", line);
-                continue;
-            }
-            if line.contains("[codex][compact")
-                || line.contains("[opencode-task]")
-                || line.contains("[perf]")
-            {
-                info!(target: "sidecar_stderr", "{}", line);
-            } else if line.to_ascii_lowercase().contains("error") {
-                warn!(target: "sidecar_stderr", "{}", line);
-            } else {
-                debug!(target: "sidecar_stderr", "{}", line);
+            match classify_sidecar_stderr_line(&line) {
+                SidecarStderrLevel::Suppressed => {
+                    debug!(target: "sidecar_stderr", "(suppressed abort cleanup) {}", line);
+                }
+                SidecarStderrLevel::Info => {
+                    info!(target: "sidecar_stderr", "{}", line);
+                }
+                SidecarStderrLevel::Warn => {
+                    warn!(target: "sidecar_stderr", "{}", line);
+                }
+                SidecarStderrLevel::Debug => {
+                    debug!(target: "sidecar_stderr", "{}", line);
+                }
             }
         }
     });
@@ -378,8 +428,8 @@ pub async fn spawn_sidecar(
 #[cfg(test)]
 mod tests {
     use super::{
-        missing_node_prerequisite_error, resolve_node_runtime_path, resolve_sidecar_script_path,
-        BuildEnvironment,
+        classify_sidecar_stderr_line, missing_node_prerequisite_error, resolve_node_runtime_path,
+        resolve_sidecar_script_path, BuildEnvironment, SidecarStderrLevel,
     };
     use std::path::Path;
     // 下面两个只在 #[cfg(target_os = "windows")] 的 verbatim 路径测试里用到;
@@ -483,5 +533,39 @@ mod tests {
             normalized,
             PathBuf::from(r"D:\CodeMUX\sidecar\dist\index.js")
         );
+    }
+
+    #[test]
+    fn classifies_claude_debug_lines_as_info() {
+        // 调试行即使 preview 里带 "error" 也归 info——未知行才落 debug 级。
+        let line = "[claude-debug] message #1 type=system preview={\"error\":\"x\"}";
+        assert!(matches!(
+            classify_sidecar_stderr_line(line),
+            SidecarStderrLevel::Info
+        ));
+    }
+
+    #[test]
+    fn keeps_known_noise_suppressed_and_perf_lines_info() {
+        assert!(matches!(
+            classify_sidecar_stderr_line("Stream closed"),
+            SidecarStderrLevel::Suppressed
+        ));
+        assert!(matches!(
+            classify_sidecar_stderr_line("[sidecar] [perf] claude ensure elapsed_ms=12"),
+            SidecarStderrLevel::Info
+        ));
+    }
+
+    #[test]
+    fn keeps_error_lines_warn_and_plain_lines_debug() {
+        assert!(matches!(
+            classify_sidecar_stderr_line("boom: Error: provider rejected"),
+            SidecarStderrLevel::Warn
+        ));
+        assert!(matches!(
+            classify_sidecar_stderr_line("[sidecar] Captured Claude session ID: 123"),
+            SidecarStderrLevel::Debug
+        ));
     }
 }

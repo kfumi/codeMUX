@@ -34,7 +34,9 @@ async fn patch_config(
 ) -> Result<axum::http::StatusCode, ApiError> {
     authorize(&ctx, &headers, Some(peer))?;
     let app_state = ctx.daemon.app.clone();
-    patch_app_config_for_companion(&app_state, &ctx.daemon.roots, body)
+    let agent_state = ctx.daemon.agent.clone();
+    patch_app_config_for_companion(&app_state, &agent_state, &ctx.daemon.roots, body)
+        .await
         .map_err(ApiError::bad_request)?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }

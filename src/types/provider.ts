@@ -200,6 +200,10 @@ export interface AppConfig {
   agent_defaults: AgentDefaults;
   agent_configs: AgentConfigMap;
   compact_ai_output: boolean;
+  /** 设置页「调试日志」开关:daemon debug 日志 + sidecar 逐条消息日志。 */
+  debug_logging: boolean;
+  /** 设置页「开发者模式」开关(关于页):控制调试入口的可见性。 */
+  developer_mode: boolean;
   /** Queue “立即” when the agent can steer: inject into the current turn, or interrupt. */
   immediate_run_mode?: ImmediateRunMode;
   default_open_target: OpenTarget;

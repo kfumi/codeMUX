@@ -183,6 +183,31 @@ pub fn set_compact_ai_output_for_companion(
     Ok(())
 }
 
+pub fn set_debug_logging_for_companion(
+    state: &AppState,
+    roots: &crate::paths::PathRoots,
+    enabled: bool,
+) -> Result<(), String> {
+    info!(target: "provider", "Setting debug logging enabled={}", enabled);
+    crate::logging::set_debug_logging_enabled(enabled);
+    let mut config = state.config.lock().unwrap();
+    config.debug_logging = enabled;
+    crate::config::save_config(roots, &config)?;
+    Ok(())
+}
+
+pub fn set_developer_mode_for_companion(
+    state: &AppState,
+    roots: &crate::paths::PathRoots,
+    enabled: bool,
+) -> Result<(), String> {
+    info!(target: "provider", "Setting developer mode enabled={}", enabled);
+    let mut config = state.config.lock().unwrap();
+    config.developer_mode = enabled;
+    crate::config::save_config(roots, &config)?;
+    Ok(())
+}
+
 pub fn set_immediate_run_mode_for_companion(
     state: &AppState,
     roots: &crate::paths::PathRoots,
@@ -396,6 +421,8 @@ pub fn set_keybindings_for_companion(
 pub struct PatchAppConfigRequest {
     pub theme: Option<String>,
     pub compact_ai_output: Option<bool>,
+    pub debug_logging: Option<bool>,
+    pub developer_mode: Option<bool>,
     pub immediate_run_mode: Option<String>,
     pub attachment_enrichment: Option<AttachmentEnrichmentConfig>,
     pub notifications: Option<NotificationSettings>,
@@ -409,13 +436,22 @@ pub struct PatchAppConfigRequest {
     pub agent_config: Option<serde_json::Value>,
 }
 
-pub fn patch_app_config_for_companion(
+pub async fn patch_app_config_for_companion(
     state: &AppState,
+    agent_state: &crate::agent::session_lifecycle::AgentState,
     roots: &crate::paths::PathRoots,
     patch: PatchAppConfigRequest,
 ) -> Result<(), String> {
+    if let Some(enabled) = patch.debug_logging {
+        set_debug_logging_for_companion(state, roots, enabled)?;
+        // 存量 sidecar 不重启也要热生效:逐个转发 set_debug_logging。
+        crate::agent::broadcast_sidecar_debug_logging(agent_state, enabled).await;
+    }
     if let Some(theme) = patch.theme {
         set_theme_for_companion(state, roots, theme)?;
+    }
+    if let Some(enabled) = patch.developer_mode {
+        set_developer_mode_for_companion(state, roots, enabled)?;
     }
     if let Some(enabled) = patch.compact_ai_output {
         set_compact_ai_output_for_companion(state, roots, enabled)?;

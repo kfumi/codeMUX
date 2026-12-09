@@ -141,6 +141,7 @@
 | [2026-10-26-project-ordering.md](specs/2026-10-26-project-ordering.md) | 侧栏项目拖拽排序：桌面 / PC 浏览器持久化与键盘重排，移动端不启用手势 |
 | [2026-11-06-terminal-dock-registry.md](specs/2026-11-06-terminal-dock-registry.md) | 终端系统重构：registry 所有权与底部 Dock（取代 2026-08-19 的实现口径） |
 | [2026-11-14-activity-run-collapsible-groups.md](specs/2026-11-14-activity-run-collapsible-groups.md) | 连续思考与工具的 Activity Run 折叠分组 |
+| [2026-12-02-debug-logging-and-session-delete-options.md](specs/2026-12-02-debug-logging-and-session-delete-options.md) | 调试日志/开发者模式开关、会话删除原生勾选与子智能体空闲守卫挂起 |
 
 ### plans
 
