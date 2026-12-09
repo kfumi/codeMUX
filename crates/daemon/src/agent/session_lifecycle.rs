@@ -1408,6 +1408,8 @@ pub(crate) fn build_ensure_session_command(
         })?
     };
     let (permission_config, plan_mode) = permission_snapshot;
+    let permission_config =
+        resolve_effective_permission_config(state, agent_kind, permission_config);
     apply_permission_snapshot_to_command(&mut cmd, session_id, permission_config, plan_mode);
     if let Ok(parsed_agent_kind) = AgentKind::from_str(agent_kind) {
         match get_agent_session_id(state, session_id, parsed_agent_kind) {
@@ -1549,6 +1551,29 @@ fn mcp_tooling_applies_to(agent_kind: &str) -> bool {
     matches!(runtime_kind, "claude_code" | "codex" | "opencode" | "pi")
 }
 
+/// 会话落库的 permission_config 为空时，以「智能体运行时」当前设置补齐。
+///
+/// 导入会话（以及早期遗留会话）以空 permission_config 落库；若原样丢弃，
+/// sidecar 会回落到各运行时自己的默认档位（pi 为 confirm_before_edit），
+/// 而界面在空配置时回显设置默认——于是出现「界面显示完全访问、运行时却逐次
+/// 弹审批」的分歧。空配置时按当前设置物化一份快照，让运行时与 UI 保持一致。
+fn resolve_effective_permission_config(
+    state: &crate::AppState,
+    agent_kind: &str,
+    permission_config: Option<String>,
+) -> Option<String> {
+    if let Some(value) = permission_config.filter(|value| !value.trim().is_empty()) {
+        return Some(value);
+    }
+    AgentKind::from_str(agent_kind).ok().and_then(|kind| {
+        state
+            .config
+            .lock()
+            .ok()
+            .and_then(|config| config.agent_configs.default_permission_config_json(kind))
+    })
+}
+
 fn apply_permission_snapshot_to_command(
     cmd: &mut serde_json::Value,
     session_id: &str,
@@ -1608,6 +1633,8 @@ fn build_update_permissions_command(
         .map_err(|error| error.to_string())?
     };
 
+    let permission_config =
+        resolve_effective_permission_config(state, &agent_kind, permission_config);
     Ok(build_update_permissions_command_from_snapshot(
         session_id,
         &agent_kind,
@@ -2038,8 +2065,9 @@ mod tests {
         load_latest_token_usage_for_agent_session, mapping_generation_is_current,
         mcp_tooling_applies_to, parse_agent_session_mapping_event, parse_agent_session_title_event,
         persist_agent_session_mapping_event, resolve_active_runtime_config,
-        resolve_additional_directories, resolve_agent_session_info, resolve_session_cwd,
-        resolve_skill_cwd, session_lifecycle_lock, AgentState,
+        resolve_additional_directories, resolve_agent_session_info,
+        resolve_effective_permission_config, resolve_session_cwd, resolve_skill_cwd,
+        session_lifecycle_lock, AgentState,
     };
     use crate::config::types::AgentKind;
 
@@ -3266,6 +3294,43 @@ mod tests {
         );
         assert_eq!(opencode_cmd["agentKind"], "opencode");
         assert_eq!(opencode_cmd["permissionConfig"]["kind"], "opencode");
+    }
+
+    #[test]
+    fn empty_permission_config_falls_back_to_settings_default() {
+        let mut config = crate::config::types::AppConfig::default();
+        config.agent_configs.pi.permission_config =
+            Some(crate::config::types::PiPermissionConfig {
+                execution_mode: "full_access".to_string(),
+            });
+        let app_state = crate::AppState {
+            db: std::sync::Mutex::new(rusqlite::Connection::open_in_memory().unwrap()),
+            config: std::sync::Mutex::new(config),
+            app_data_dir: std::path::PathBuf::new(),
+            runtime_resolver: crate::runtime::RuntimeResolver::new(std::path::PathBuf::new()),
+        };
+
+        // 空/空白配置按设置默认补齐（pi 完全访问）。
+        for empty in [None, Some(String::new()), Some("   ".to_string())] {
+            let resolved = resolve_effective_permission_config(&app_state, "pi", empty)
+                .expect("pi should materialize a default snapshot");
+            let parsed: serde_json::Value = serde_json::from_str(&resolved).unwrap();
+            assert_eq!(parsed["kind"], "pi");
+            assert_eq!(parsed["executionMode"], "full_access");
+        }
+
+        // 非空配置原样保留，不被设置默认覆盖。
+        let stored = r#"{"kind":"pi","executionMode":"auto_edit"}"#.to_string();
+        assert_eq!(
+            resolve_effective_permission_config(&app_state, "pi", Some(stored.clone())),
+            Some(stored)
+        );
+
+        // gemini_cli 没有权限快照语义，保持为空。
+        assert_eq!(
+            resolve_effective_permission_config(&app_state, "gemini_cli", None),
+            None
+        );
     }
 
     #[test]
