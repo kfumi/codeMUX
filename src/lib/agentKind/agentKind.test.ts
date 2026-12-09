@@ -63,6 +63,20 @@ describe('agent kind', () => {
     expect(supports('nonexistent' as never, 'supports_steer')).toBe(false);
     expect(supportsRewind(undefined, 'conversation')).toBe(false);
     expect(supportsRewind('nonexistent' as never, 'conversation')).toBe(false);
+    expect(supports(undefined, 'supports_native_delete')).toBe(false);
+  });
+
+  describe('native delete', () => {
+    it('Claude、Codex 与 OpenCode 声明支持删除原生会话记录', () => {
+      expect(supports('claude_code', 'supports_native_delete')).toBe(true);
+      expect(supports('codex', 'supports_native_delete')).toBe(true);
+      expect(supports('opencode', 'supports_native_delete')).toBe(true);
+    });
+
+    it('pi 与 gemini_cli 不声明该能力（daemon 端点不支持）', () => {
+      expect(supports('pi', 'supports_native_delete')).toBe(false);
+      expect(supports('gemini_cli', 'supports_native_delete')).toBe(false);
+    });
   });
 
   describe('selectable', () => {

@@ -129,6 +129,64 @@ describe('SessionItem', () => {
     fireEvent.click(screen.getByRole('button', { name: '删除' }));
 
     expect(onDelete).toHaveBeenCalledTimes(1);
+    expect(onDelete).toHaveBeenLastCalledWith({ deleteNative: false });
+  });
+
+  it('shows the native-delete checkbox for claude_code and passes the checked state on confirm', async () => {
+    const onDelete = vi.fn();
+
+    render(
+      <SessionItem
+        session={makeSession({ id: 'session-nd1', title: 'Native Session', agent_kind: 'claude_code' })}
+        isActive={false}
+        onClick={vi.fn()}
+        onTogglePinned={vi.fn()}
+        onArchive={vi.fn()}
+        onDelete={onDelete}
+        onRename={vi.fn()}
+      />,
+    );
+
+    fireEvent.contextMenu(screen.getByText('Native Session'));
+    await waitFor(() => expect(screen.getByText('删除')).toBeTruthy());
+    fireEvent.click(screen.getByText('删除'));
+
+    await waitFor(() => expect(screen.getByText('删除对话')).toBeTruthy());
+    // Radix Checkbox 渲染为 button[role=checkbox]，状态经 aria-checked 表达。
+    const checkbox = screen.getByLabelText('同时删除原生会话记录');
+    expect(checkbox.getAttribute('aria-checked')).toBe('false');
+
+    fireEvent.click(checkbox);
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+
+    expect(onDelete).toHaveBeenCalledWith({ deleteNative: true });
+  });
+
+  it('hides the native-delete checkbox when the agent kind cannot delete native sessions', async () => {
+    const onDelete = vi.fn();
+
+    render(
+      <SessionItem
+        session={makeSession({ id: 'session-nd2', title: 'Pi Session', agent_kind: 'pi' })}
+        isActive={false}
+        onClick={vi.fn()}
+        onTogglePinned={vi.fn()}
+        onArchive={vi.fn()}
+        onDelete={onDelete}
+        onRename={vi.fn()}
+      />,
+    );
+
+    fireEvent.contextMenu(screen.getByText('Pi Session'));
+    await waitFor(() => expect(screen.getByText('删除')).toBeTruthy());
+    fireEvent.click(screen.getByText('删除'));
+
+    await waitFor(() => expect(screen.getByText('删除对话')).toBeTruthy());
+    expect(screen.queryByLabelText('同时删除原生会话记录')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+
+    expect(onDelete).toHaveBeenCalledWith({ deleteNative: false });
   });
 
   it('places the pin action before the archive action and toggles pinned state', () => {

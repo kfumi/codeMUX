@@ -8,6 +8,7 @@ import { useHostCapabilities } from '../../hooks/useHostCapabilities';
 import { useIsNarrowViewport } from '../../hooks/useIsNarrowViewport';
 import { useSessionFlowActive } from '../../hooks/useSessionFlowActive';
 import { AgentBrandIcon } from '../agent/AgentBrandIcon';
+import { Checkbox } from '../ui/checkbox';
 import { ConfirmDialog } from '../ui/confirm-dialog';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '../ui/context-menu';
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '../ui/hover-card';
@@ -17,7 +18,7 @@ import { TooltipHint } from '../ui/tooltip';
 import { sessionAwaitsUserConfirmation } from '../../lib/pendingUserInput';
 import { cn } from '../../lib/utils';
 import type { AgentPermissionRequest } from '../../types/agent';
-import { describeKind, type AgentKindDescriptor } from '../../lib/agentKind';
+import { describeKind, supports, type AgentKindDescriptor } from '../../lib/agentKind';
 import { useAgentStore, type AgentMessage } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -32,7 +33,7 @@ interface SessionItemProps {
   onClick: () => void;
   onTogglePinned: (pinned: boolean) => void;
   onArchive: () => void;
-  onDelete: () => void;
+  onDelete: (options?: { deleteNative?: boolean }) => void;
   archiveLabel?: string;
   archiveIcon?: 'archive' | 'unarchive';
   onRename: (title: string) => void;
@@ -115,6 +116,7 @@ export function SessionItem({
   onRename,
 }: SessionItemProps) {
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [deleteNative, setDeleteNative] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState('');
   // 窄屏抽屉没有 hover:右侧置顶/归档按钮簇不渲染(免得 opacity-0 的幽灵触控区
@@ -160,7 +162,12 @@ export function SessionItem({
   };
 
   const handleDelete = () => {
+    setDeleteNative(false);
     window.setTimeout(() => setConfirmOpen(true), 0);
+  };
+
+  const handleConfirmDelete = () => {
+    onDelete({ deleteNative });
   };
 
   const handleOpenInExplorer = async () => {
@@ -315,9 +322,20 @@ export function SessionItem({
         onOpenChange={setConfirmOpen}
         title="删除对话"
         description={`确定要删除“${session.title || '未命名对话'}”吗？此操作不可撤销。`}
+        bodyContent={
+          supports(session.agent_kind, 'supports_native_delete') ? (
+            <label className="flex cursor-pointer items-center gap-2 text-ui-compact text-foreground">
+              <Checkbox
+                checked={deleteNative}
+                onCheckedChange={(checked) => setDeleteNative(checked === true)}
+              />
+              同时删除原生会话记录
+            </label>
+          ) : null
+        }
         confirmLabel="删除"
         variant="destructive"
-        onConfirm={onDelete}
+        onConfirm={handleConfirmDelete}
       />
     </>
   );

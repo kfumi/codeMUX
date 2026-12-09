@@ -35,7 +35,7 @@ interface ProjectGroupProps {
   onSelectSession: (sessionId: string) => void;
   onArchiveSession: (sessionId: string) => void;
   onToggleSessionPinned: (sessionId: string, pinned: boolean) => void;
-  onDeleteSession: (sessionId: string) => void;
+  onDeleteSession: (sessionId: string, options?: { deleteNative?: boolean }) => void;
   onRenameSession: (sessionId: string, title: string) => void;
   onNewSessionInProject: (projectId: string) => void;
   onOpenProjectFiles: (project: Project) => void;
@@ -290,7 +290,7 @@ export function ProjectGroup({
               onClick={() => onSelectSession(session.id)}
               onTogglePinned={(pinned) => onToggleSessionPinned(session.id, pinned)}
               onArchive={() => onArchiveSession(session.id)}
-              onDelete={() => onDeleteSession(session.id)}
+              onDelete={(options) => onDeleteSession(session.id, options)}
               onRename={(title) => onRenameSession(session.id, title)}
             />
           ))}

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
@@ -17,6 +17,11 @@ interface ConfirmDialogProps {
   onOpenChange: (open: boolean) => void;
   title: string;
   description: string;
+  /**
+   * 描述下方的附加内容（如删除确认框的「同时删除原生会话记录」勾选行）。
+   * 渲染在描述之下、页脚之上，随内容区一起滚动。
+   */
+  bodyContent?: ReactNode;
   confirmLabel?: string;
   cancelLabel?: string;
   variant?: 'default' | 'destructive';
@@ -30,6 +35,7 @@ export function ConfirmDialog({
   onOpenChange,
   title,
   description,
+  bodyContent,
   confirmLabel = '确认',
   cancelLabel = '取消',
   variant = 'default',
@@ -71,6 +77,9 @@ export function ConfirmDialog({
               </DialogDescription>
             </div>
           </div>
+          {bodyContent && (
+            <div className="px-6 pb-1">{bodyContent}</div>
+          )}
         </DialogHeader>
         <DialogFooter className="shrink-0 gap-2 border-t border-border/40 bg-muted/30 px-6 py-4">
           <Button

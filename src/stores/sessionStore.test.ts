@@ -19,6 +19,7 @@ const {
   unarchiveMock,
   updatePermissionsMock,
   deleteSessionMock,
+  deleteNativeFilesMock,
   shutdownAgentMock,
   resetAgentSessionMock,
   forkSessionMock,
@@ -32,6 +33,7 @@ const {
   unarchiveMock: vi.fn<(...args: unknown[]) => Promise<void>>(),
   updatePermissionsMock: vi.fn<(...args: unknown[]) => Promise<void>>(),
   deleteSessionMock: vi.fn<(...args: unknown[]) => Promise<void>>(),
+  deleteNativeFilesMock: vi.fn<(...args: unknown[]) => Promise<string[]>>(),
   shutdownAgentMock: vi.fn<(...args: unknown[]) => Promise<void>>(),
   resetAgentSessionMock: vi.fn<(...args: unknown[]) => Promise<void>>(),
   forkSessionMock: vi.fn<(...args: unknown[]) => Promise<Session>>(),
@@ -60,6 +62,7 @@ vi.mock('../lib/facades/daemon-facade', () => ({
       fork: forkSessionMock,
       resetAgent: resetAgentSessionMock,
       delete: deleteSessionMock,
+      deleteNativeFiles: deleteNativeFilesMock,
       archive: archiveMock,
       unarchive: unarchiveMock,
       patch: patchSessionViaDaemonMock,
@@ -69,12 +72,31 @@ vi.mock('../lib/facades/daemon-facade', () => ({
   },
 }));
 
+/** deleteNative 用例共用的最小 Session 字面量，差异字段由用例自行覆写。 */
+const makeNativeDeleteSession = (
+  overrides: Partial<Session> & Pick<Session, 'id' | 'title' | 'agent_kind'>,
+): Session => ({
+  provider_id: null,
+  model: null,
+  reasoning_effort: null,
+  mode: 'agent',
+  project_id: null,
+  permission_config: null,
+  plan_mode: null,
+  created_at: '2026-06-20T00:00:00.000Z',
+  updated_at: '2026-06-20T00:00:00.000Z',
+  is_archived: false,
+  is_pinned: false,
+  ...overrides,
+});
+
 describe('session store createSession', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     shutdownAgentMock.mockResolvedValue(undefined);
-    resetAgentSessionMock.mockResolvedValue(undefined);
     deleteSessionMock.mockResolvedValue(undefined);
+    deleteNativeFilesMock.mockResolvedValue([]);
+    resetAgentSessionMock.mockResolvedValue(undefined);
     touchMock.mockResolvedValue(undefined);
     useSessionStore.setState({
       sessions: [],
@@ -429,6 +451,63 @@ describe('session store createSession', () => {
     expect(resetAgentSessionMock).not.toHaveBeenCalled();
   });
 
+  it('deletes native session files first when deleteNative is requested', async () => {
+    const session = makeNativeDeleteSession({ id: 'session-native-delete', title: 'Claude', agent_kind: 'claude_code' });
+    useSessionStore.setState({
+      sessions: [session],
+      archivedSessions: [],
+      activeSessionId: session.id,
+      isLoading: false,
+      isArchivedLoading: false,
+      error: null,
+    });
+
+    const result = await useSessionStore.getState().deleteSession(session.id, { deleteNative: true });
+
+    expect(result).toBe(true);
+    expect(deleteNativeFilesMock).toHaveBeenCalledWith(session.id, 'claude_code');
+    expect(deleteSessionMock).toHaveBeenCalledWith(session.id);
+    expect(useSessionStore.getState().sessions).toHaveLength(0);
+  });
+
+  it('aborts deletion and keeps the local session when the native delete fails', async () => {
+    const session = makeNativeDeleteSession({ id: 'session-native-failed', title: 'Codex', agent_kind: 'codex' });
+    deleteNativeFilesMock.mockRejectedValueOnce(new Error('native delete failed'));
+    useSessionStore.setState({
+      sessions: [session],
+      archivedSessions: [],
+      activeSessionId: session.id,
+      isLoading: false,
+      isArchivedLoading: false,
+      error: null,
+    });
+
+    const result = await useSessionStore.getState().deleteSession(session.id, { deleteNative: true });
+
+    expect(result).toBe(false);
+    expect(deleteSessionMock).not.toHaveBeenCalled();
+    expect(useSessionStore.getState().sessions).toHaveLength(1);
+    expect(useSessionStore.getState().sessions[0].id).toBe(session.id);
+  });
+
+  it('skips the native delete for kinds without native session storage', async () => {
+    const session = makeNativeDeleteSession({ id: 'session-pi-native-skip', title: 'pi', agent_kind: 'pi' });
+    useSessionStore.setState({
+      sessions: [session],
+      archivedSessions: [],
+      activeSessionId: session.id,
+      isLoading: false,
+      isArchivedLoading: false,
+      error: null,
+    });
+
+    const result = await useSessionStore.getState().deleteSession(session.id, { deleteNative: true });
+
+    expect(result).toBe(true);
+    expect(deleteNativeFilesMock).not.toHaveBeenCalled();
+    expect(deleteSessionMock).toHaveBeenCalledWith(session.id);
+  });
+
   it('defers batched deletion state updates and preserves active-session semantics', async () => {
     const first: Session = {
       id: 'batch-a',
@@ -474,6 +553,7 @@ describe('session store createSession', () => {
     expect(clearEventsMock).toHaveBeenCalledWith(first.id);
     expect(clearEventsMock).toHaveBeenCalledWith(second.id);
   });
+
   it('archives a session and removes it from the active sidebar list', async () => {
     archiveMock.mockResolvedValue(undefined);
     const activeSession: Session = {

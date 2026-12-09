@@ -328,7 +328,7 @@ export function SessionList({
           }}
           onToggleSessionPinned={(sessionId, pinned) => void setSessionPinned(sessionId, pinned)}
           onArchiveSession={archiveSession}
-          onDeleteSession={deleteSession}
+          onDeleteSession={(sessionId, options) => void deleteSession(sessionId, options)}
           onRenameSession={(sessionId, title) => updateSessionTitle(sessionId, title, { titleLocked: true })}
         />
       )}
@@ -351,7 +351,7 @@ export function SessionList({
               }}
               onTogglePinned={(pinned) => void setSessionPinned(session.id, pinned)}
               onArchive={() => archiveSession(session.id)}
-              onDelete={() => deleteSession(session.id)}
+              onDelete={(options) => void deleteSession(session.id, options)}
               onRename={(title) => updateSessionTitle(session.id, title, { titleLocked: true })}
             />
           ))}
@@ -427,7 +427,7 @@ export function SessionList({
                       }}
                       onArchiveSession={archiveSession}
                       onToggleSessionPinned={(sessionId, pinned) => void setSessionPinned(sessionId, pinned)}
-                      onDeleteSession={deleteSession}
+                      onDeleteSession={(sessionId, options) => void deleteSession(sessionId, options)}
                       onRenameSession={(sessionId, title) => updateSessionTitle(sessionId, title, { titleLocked: true })}
                       onNewSessionInProject={onNewSessionInProject}
                       onOpenProjectFiles={onOpenProjectFiles}
@@ -493,7 +493,7 @@ export function SessionList({
                 }}
                 onTogglePinned={(pinned) => void setSessionPinned(session.id, pinned)}
                 onArchive={() => archiveSession(session.id)}
-                onDelete={() => deleteSession(session.id)}
+                onDelete={(options) => void deleteSession(session.id, options)}
                 onRename={(title) => updateSessionTitle(session.id, title, { titleLocked: true })}
               />
             ))

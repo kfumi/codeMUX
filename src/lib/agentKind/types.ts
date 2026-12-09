@@ -80,7 +80,8 @@ export type AgentPermissionConfig =
  * 前五项当前没有 UI 读取者，它们是**声明性契约**：四家 runtime 的能力差异是真实
  * 的领域事实（Claude 有文件快照、OpenCode 没有；Codex 没有 resume）。写在这里
  * 让 `agentKind.test.ts` 能对拍它们，而不是让事实只活在文档里。
- * `supports_steer` 是唯一被运行时逻辑读取的一项（Immediate Run 的注入分支）。
+ * `supports_steer` 被运行时逻辑读取（Immediate Run 的注入分支）；
+ * `supports_native_delete` 被删除确认框读取（是否提供「同时删除原生会话记录」勾选）。
  */
 export type AgentCapability =
   | 'supports_resume'
@@ -88,7 +89,8 @@ export type AgentCapability =
   | 'supports_file_snapshots'
   | 'supports_cost'
   | 'supports_ask_user_question'
-  | 'supports_steer';
+  | 'supports_steer'
+  | 'supports_native_delete';
 
 /** 档位图标在数据层是名字，组件层才映射成具体图标组件。 */
 export type TierIconName =

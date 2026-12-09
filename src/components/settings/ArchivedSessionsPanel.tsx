@@ -9,10 +9,11 @@ import {
 } from '../../lib/sessionTitle';
 import { useProjectStore } from '../../stores/projectStore';
 import { useSessionStore } from '../../stores/sessionStore';
-import { allKinds, describeKind } from '../../lib/agentKind';
+import { allKinds, describeKind, supports } from '../../lib/agentKind';
 import type { AgentKind } from '../../types/session';
 import type { Session } from '../../types/session';
 import { Button } from '../ui/button';
+import { Checkbox } from '../ui/checkbox';
 import { ConfirmDialog } from '../ui/confirm-dialog';
 import { Input } from '../ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
@@ -87,6 +88,7 @@ export function ArchivedSessionsPanel() {
   const [projectId, setProjectId] = useState('all');
   const [agentKind, setAgentKind] = useState<'all' | AgentKind>('all');
   const [deleteTarget, setDeleteTarget] = useState<Session | null>(null);
+  const [deleteNative, setDeleteNative] = useState(false);
   const [clearConfirm, setClearConfirm] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
   const [clearError, setClearError] = useState<string | null>(null);
@@ -143,8 +145,11 @@ export function ArchivedSessionsPanel() {
   }, [archivedSessions, keyword, projectId, agentKind, sortMode, resolvedTitles]);
 
   const handleDelete = async (session: Session) => {
-    await deleteSession(session.id);
-    setDeleteTarget(null);
+    const success = await deleteSession(session.id, { deleteNative });
+    if (success) {
+      setDeleteTarget(null);
+      setDeleteNative(false);
+    }
   };
 
   const handleClearAll = async () => {
@@ -317,9 +322,25 @@ export function ArchivedSessionsPanel() {
 
       <ConfirmDialog
         open={!!deleteTarget}
-        onOpenChange={(open) => !open && setDeleteTarget(null)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDeleteTarget(null);
+            setDeleteNative(false);
+          }
+        }}
         title="删除归档对话"
         description={`确定要删除"${deleteTarget ? (resolvedTitles[deleteTarget.id] ?? getSessionDisplayTitle(deleteTarget.title)) : ''}"吗？此操作不可撤销。`}
+        bodyContent={
+          deleteTarget && supports(deleteTarget.agent_kind, 'supports_native_delete') ? (
+            <label className="flex cursor-pointer items-center gap-2 text-ui-compact text-foreground">
+              <Checkbox
+                checked={deleteNative}
+                onCheckedChange={(checked) => setDeleteNative(checked === true)}
+              />
+              同时删除原生会话记录
+            </label>
+          ) : null
+        }
         confirmLabel="删除"
         variant="destructive"
         onConfirm={() => deleteTarget ? handleDelete(deleteTarget) : undefined}

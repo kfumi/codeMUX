@@ -6,7 +6,7 @@ import { isValidWorkingPath } from '../lib/sessionCwd';
 import { daemonFacade } from '../lib/facades/daemon-facade';
 import { useAgentStore } from './agentStore';
 import { useSettingsStore } from './settingsStore';
-import { getDefaultAgentKind } from '../lib/agentKind';
+import { getDefaultAgentKind, supports } from '../lib/agentKind';
 
 interface SessionState {
   sessions: Session[];
@@ -81,6 +81,12 @@ type CreateSessionAction = {
 
 type DeleteSessionOptions = {
   deferLocalUpdate?: boolean;
+  /**
+   * 同时删除底层智能体的原生会话记录（Claude JSONL / Codex sessions / OpenCode 官方删除）。
+   * 原生删除失败时**中止整条链路**并保留本地会话——原生文件还在而本地记录没了，
+   * 会让 CLI 侧残留孤儿会话且无法再从 CodeMUX 定位清理。
+   */
+  deleteNative?: boolean;
 };
 let sessionsRequestGeneration = 0;
 let archivedSessionsRequestGeneration = 0;
@@ -301,10 +307,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
   deleteSession: async (sessionId: string, options?: DeleteSessionOptions) => {
     const deferLocalUpdate = options?.deferLocalUpdate ?? false;
+    const deleteNative = options?.deleteNative ?? false;
     if (!deferLocalUpdate) {
       set({ isLoading: true, error: null });
     }
     try {
+      if (deleteNative) {
+        // 先删原生、成功后才删本地：失败即中止，保留本地会话以便重试或手动清理。
+        const session = get().sessions.find((entry) => entry.id === sessionId)
+          ?? get().archivedSessions.find((entry) => entry.id === sessionId);
+        const agentKind = session?.agent_kind;
+        if (agentKind && supports(agentKind, 'supports_native_delete')) {
+          await daemonFacade.session.deleteNativeFiles(sessionId, agentKind);
+        }
+      }
       if (!deferLocalUpdate) {
         useAgentStore.getState().clearEvents(sessionId);
       }

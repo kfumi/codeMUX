@@ -31,4 +31,21 @@ describe('ConfirmDialog', () => {
     expect(footer?.className).toContain('shrink-0');
     expect(screen.getByRole('button', { name: '删除' })).toBeTruthy();
   });
+
+  it('renders bodyContent below the description', () => {
+    render(
+      <ConfirmDialog
+        open
+        onOpenChange={vi.fn()}
+        title="删除对话"
+        description="确定要删除吗？"
+        bodyContent={<label>同时删除原生会话记录</label>}
+        confirmLabel="删除"
+        variant="destructive"
+        onConfirm={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('同时删除原生会话记录')).toBeTruthy();
+  });
 });
