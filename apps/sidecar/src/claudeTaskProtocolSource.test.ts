@@ -62,9 +62,19 @@ describe('ClaudeTaskProtocolSource.observe', () => {
     expect(events).toHaveLength(0);
   });
 
-  it('ignores skip_transcript tasks and tasks without any subagent marker', () => {
+  it('tracks skip_transcript (ambient/forked) tasks that name a subagent, but not markerless tasks', () => {
     const source = new ClaudeTaskProtocolSource();
-    expect(source.observe(taskStarted({ skip_transcript: true }), {})).toHaveLength(0);
+    // Ambient / forked-command agents (`/review` → forked code-review agent)
+    // carry skip_transcript but ARE real subagents whose sidechain frames must
+    // reach a visible track; they have no parent tool_use_id, so the task_id
+    // becomes the canonical id.
+    const ambient = source.observe(taskStarted({ skip_transcript: true, tool_use_id: undefined }), {});
+    const upserts = ambient.filter(isUpsert);
+    expect(upserts).toHaveLength(1);
+    expect(upserts[0]).toMatchObject({ subagent_id: 'task-1', status: 'running' });
+    expect(source.resolveSubagentId('task-1')).toBe('task-1');
+
+    // A task with no task_type and no subagent marker is still not a trackable child.
     expect(source.observe(taskStarted({ task_type: undefined, subagent_type: undefined }), {})).toHaveLength(0);
   });
 
@@ -94,6 +104,74 @@ describe('ClaudeTaskProtocolSource.observe', () => {
     // Per-subagent sequence is monotonic.
     const sequences = timeline.map((event) => (event.event as { sequence: number }).sequence);
     expect(sequences).toEqual([...sequences].sort((a, b) => a - b));
+  });
+
+  it('routes forked-command (/review) sidechain frames by agent_id to the ambient track', () => {
+    // Reproduces Claude Code 2.1.332 `/review`: one skip_transcript/ambient
+    // task_started with NO tool_use_id, then sidechain frames whose
+    // parent_tool_use_id is `forked-command-code-review` and whose agent_id
+    // equals the task_id.
+    const source = new ClaudeTaskProtocolSource();
+    const declared = source.observe({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 'a1c85e9b',
+      run_id: 'r1',
+      description: '/code-review',
+      subagent_type: 'general-purpose',
+      task_type: 'local_agent',
+      prompt: 'review the diff',
+      skip_transcript: true,
+      ambient: true,
+    }, { sessionId: 'app-1' });
+    expect(declared.filter(isUpsert)).toHaveLength(1);
+
+    const frame = source.observe({
+      type: 'assistant',
+      isSidechain: true,
+      parent_tool_use_id: 'forked-command-code-review',
+      agent_id: 'a1c85e9b',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Reviewing…' }] },
+    }, { sessionId: 'app-1' });
+
+    const timeline = frame.filter(isTimeline);
+    expect(timeline).toHaveLength(1);
+    expect(timeline[0].subagent_id).toBe('a1c85e9b');
+    expect(timeline[0].event).toMatchObject({ type: 'assistant_message' });
+  });
+  it('learns the forked-command alias so later agent_id-less frames still route', () => {
+    // 流式增量帧与部分工具帧可能只带 parent_tool_use_id（forked-command-*），
+    // 没有 agent_id。第一次带 agent_id 的帧把该 forked id 学习为别名后，
+    // 这些帧也必须路由到同一轨道，而不是被静默丢弃。
+    const source = new ClaudeTaskProtocolSource();
+    source.observe({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 'a1c85e9b',
+      description: '/code-review',
+      subagent_type: 'general-purpose',
+      task_type: 'local_agent',
+      skip_transcript: true,
+      ambient: true,
+    }, { sessionId: 'app-1' });
+
+    const learned = source.observe({
+      type: 'assistant',
+      isSidechain: true,
+      parent_tool_use_id: 'forked-command-code-review',
+      agent_id: 'a1c85e9b',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Reviewing…' }] },
+    }, { sessionId: 'app-1' });
+    expect(learned.filter(isTimeline)).toHaveLength(1);
+
+    const noAgentId = source.observe({
+      type: 'user',
+      isSidechain: true,
+      parent_tool_use_id: 'forked-command-code-review',
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] },
+    }, { sessionId: 'app-1' });
+    expect(noAgentId.length).toBeGreaterThan(0);
+    expect(source.resolveSubagentId('forked-command-code-review')).toBe('a1c85e9b');
   });
 
   it('drops sidechain frames for undeclared tool ids', () => {
@@ -382,6 +460,57 @@ describe('ClaudeTaskProtocolSource.observe', () => {
       isSidechain: true,
       event: { type: 'content_block_stop', index: 0 },
     }, {})).toEqual([]);
+  });
+
+  it('projects task_notification.output_file content into the ambient track', async () => {
+    // ambient/forked 任务（skip_transcript）不产生侧链帧；CLI 把完整输出写到
+    // output_file 并由 task_notification 通知。通知到达后 flushTaskOutputs 必须
+    // 把文件内容投影成该轨道的 assistant_message。
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const source = new ClaudeTaskProtocolSource();
+    source.observe(taskStarted({ tool_use_id: undefined, skip_transcript: true, ambient: true }), { sessionId: 'app-1' });
+
+    const output = '## Review findings\n\n1. Bug in foo.ts';
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-task-output-'));
+    const file = path.join(dir, 'output.txt');
+    await fs.promises.writeFile(file, output, 'utf8');
+    try {
+      source.observe({
+        type: 'system',
+        subtype: 'task_notification',
+        task_id: 'task-1',
+        status: 'completed',
+        output_file: file,
+        summary: 'done',
+      }, { sessionId: 'app-1' });
+
+      const events = await source.flushTaskOutputs({ sessionId: 'app-1' });
+      const timeline = events.filter(isTimeline);
+      expect(timeline).toHaveLength(1);
+      expect(timeline[0].subagent_id).toBe('task-1');
+      expect(timeline[0].event).toMatchObject({ type: 'assistant_message' });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('surfaces task_progress.summary as the ambient track subtitle', () => {
+    // agentProgressSummaries 开启后，运行期唯一的内容通道就是这行摘要。
+    const source = new ClaudeTaskProtocolSource();
+    source.observe(taskStarted({ tool_use_id: undefined, skip_transcript: true, ambient: true }), { sessionId: 'app-1' });
+    const events = source.observe({
+      type: 'system',
+      subtype: 'task_progress',
+      task_id: 'task-1',
+      description: '/code-review',
+      summary: 'Gathering the diff',
+      usage: { total_tokens: 100, tool_uses: 1, duration_ms: 500 },
+    }, { sessionId: 'app-1' });
+    const upserts = events.filter(isUpsert);
+    expect(upserts).toHaveLength(1);
+    expect(upserts[0].subtitle).toBe('Gathering the diff');
   });
 
 });

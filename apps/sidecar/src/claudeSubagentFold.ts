@@ -313,13 +313,26 @@ export function foldSubagentObservations(
       }
       case 'timeline': {
         const parentToolUseId = resolveTimelineParentToolUseId(state, observation);
-        const subagentId = parentToolUseId
-          ? state.aliasToSubagent[parentToolUseId]
-          : undefined;
+        // Forked-command / ambient agents (`/review` → `forked-command-code-review`)
+        // have no parent tool_use_id registered as an alias; their sidechain
+        // frames carry the child's `agent_id` (= task_id), registered at
+        // declaration. Prefer the tool_use_id alias, then fall back to agent_id.
+        const byToolUse = parentToolUseId ? state.aliasToSubagent[parentToolUseId] : undefined;
+        const subagentId = byToolUse
+          ?? (observation.agentId
+            ? state.taskToSubagent[observation.agentId] ?? state.aliasToSubagent[observation.agentId]
+            : undefined);
         const entry = subagentId ? state.subagents[subagentId] : undefined;
         if (!entry) break;
         const cloned = cloneForWrite(state, entry.subagentId);
         state = cloned.state;
+        // 学习 forked 帧的路由别名：这类帧的 parent_tool_use_id 是 CLI 合成的
+        // forked-command-*（不是声明里的 tool_use_id），把它记为该子智能体的
+        // 别名，后续只带 parent_tool_use_id 的帧（流式增量、工具事件）也能路由。
+        // 写在克隆之后，遵守「写入只落在克隆态」的纯度约定。
+        if (parentToolUseId && !byToolUse && state.aliasToSubagent[parentToolUseId] !== entry.subagentId) {
+          state.aliasToSubagent[parentToolUseId] = entry.subagentId;
+        }
         events.push(...timelineEvents(cloned.entry, observation, sessionId, newEventId, timestamp));
         break;
       }

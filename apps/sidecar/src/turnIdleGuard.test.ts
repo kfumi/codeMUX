@@ -33,6 +33,23 @@ describe('createTurnIdleGuard', () => {
     expect(onExpired).toHaveBeenCalledTimes(1);
   });
 
+  it('reset() clears a previous expiry so the guard recovers after a held silence', async () => {
+    vi.useFakeTimers();
+    const guard = createTurnIdleGuard({ idleTimeoutMs: 25 });
+    guard.reset();
+    await vi.advanceTimersByTimeAsync(30);
+    expect(guard.isExpired()).toBe(true);
+    expect(guard.remainingIdleMs()).toBe(0);
+    // 帧（哪怕是子智能体帧）恢复到达后，守卫必须解除过期重新可用。
+    guard.reset();
+    expect(guard.isExpired()).toBe(false);
+    expect(guard.remainingIdleMs()).toBe(25);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(guard.isExpired()).toBe(false);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(guard.isExpired()).toBe(true);
+  });
+
   it('suspend() stops the timer and resume() restarts it from now', async () => {
     vi.useFakeTimers();
     const onExpired = vi.fn();

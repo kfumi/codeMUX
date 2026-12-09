@@ -1,3 +1,4 @@
+import * as fs from 'node:fs';
 import type { SubagentStatus } from './codeMuxProtocol.js';
 import type { TurnSourceEvent } from './turnEventNormalizer.js';
 import { projectClaudeToolEvents, toClaudeAssistantMessageEvent } from './claudeToolEvents.js';
@@ -36,12 +37,29 @@ export type SubagentObservation =
       kind: 'timeline';
       /** Parent-side tool_use_id naming the subagent; unresolved ids are dropped by the fold. */
       parentToolUseId?: string;
+      /**
+       * Claude `agent_id` of the child on this frame. Forked-command / ambient
+       * agents (e.g. `/review` → `forked-command-code-review`) carry no parent
+       * tool_use_id, so the fold falls back to this (= the task_id) to route.
+       */
+      agentId?: string;
       /** Sidechain frame uuid of the parent user/tool_result message (final summaries). */
       parentUuid?: string;
       /** This sidechain frame's uuid — registered for later parentUuid lookups. */
       sidechainMessageUuid?: string;
       events: TurnSourceEvent[];
     };
+
+/**
+ * 子智能体路由标识（数据泥团的收拢）：`parentToolUseId` 与 `agentId` 总是结伴
+ * 出现——常规 Agent/Task 子智能体有前者，forked-command/ambient 子智能体只有
+ * 后者（= task_id），二者至少给一个才能路由。`routeKey` 是缓冲与别名的键。
+ */
+export interface SubagentRoute {
+  routeKey: string;
+  parentToolUseId?: string;
+  agentId?: string;
+}
 
 /** Claude task types that never represent an Agent/Task/Workflow subagent. */
 const IGNORED_TASK_TYPES = new Set(['local_bash']);
@@ -121,7 +139,6 @@ function formatTokenCount(value: number): string {
 function observeTaskStarted(message: Record<string, unknown>): SubagentObservation[] {
   const taskId = extractTaskId(message);
   if (!taskId) return [];
-  if (message.skip_transcript === true) return [];
 
   const taskType = asString(message.task_type);
   if (taskType && IGNORED_TASK_TYPES.has(taskType)) return [];
@@ -132,8 +149,17 @@ function observeTaskStarted(message: Record<string, unknown>): SubagentObservati
   // are Agent/Task announcements; anything else is not a trackable child.
   if (!taskType && !subagentType) return [];
 
+  // Ambient / forked-command tasks (e.g. `/review` → a forked code-review
+  // agent) carry `skip_transcript: true` and no parent `tool_use_id`. Claude
+  // Code runs them out-of-transcript, but their sidechain frames DO arrive
+  // keyed by `agent_id` (= task_id). If we drop the declaration, those frames
+  // have no owning subagent and the whole run is invisible — the parent shows
+  // only "working" for the entire (often many-minute) run. Track them with the
+  // task_id as the canonical id so the frames route to a visible track.
+  const isAmbient = message.skip_transcript === true || message.ambient === true;
+
   const toolUseIds = extractToolUseIds(message);
-  if (toolUseIds.length === 0) return [];
+  if (toolUseIds.length === 0 && !isAmbient) return [];
 
   const isWorkflow = taskType === 'local_workflow';
   const description = asString(message.description);
@@ -143,7 +169,7 @@ function observeTaskStarted(message: Record<string, unknown>): SubagentObservati
   return [{
     kind: 'declared',
     taskId,
-    toolUseIds,
+    toolUseIds: toolUseIds.length > 0 ? toolUseIds : [taskId],
     ...(title ? { title } : {}),
     ...(description ?? prompt ? { description: description ?? prompt } : {}),
     ...(prompt ? { prompt } : {}),
@@ -186,10 +212,19 @@ function observeTaskNotification(message: Record<string, unknown>): SubagentObse
 function observeTaskProgress(message: Record<string, unknown>): SubagentObservation[] {
   const taskId = extractTaskId(message);
   if (!taskId) return [];
-  const subtitle = asString(message.subtitle)
+  const observations: SubagentObservation[] = [];
+  // agentProgressSummaries 开启后,CLI 每 ~30s fork 一次子会话生成一行进度摘要。
+  // 对 ambient/forked 任务(CLI 不转发侧链帧)这是运行期唯一的内容通道。
+  // 摘要优先于静态 description —— 同一帧里两条 subtitle 观察会各自发 upsert,
+  // 后到的会顶掉先到的,不能让静态命令名盖掉 AI 生成的进度。
+  const subtitle = asString(message.summary)
+    ?? asString(message.subtitle)
     ?? asString(message.description)
     ?? formatUsageSubtitle(message.usage);
-  return subtitle ? [{ kind: 'subtitle', taskId, subtitle }] : [];
+  if (subtitle) {
+    observations.push({ kind: 'subtitle', taskId, subtitle });
+  }
+  return observations;
 }
 
 /** Project a sidechain SDK frame into parent-normalizer-shaped source events. */
@@ -224,6 +259,7 @@ function projectSidechainSafely(message: Record<string, unknown>): TurnSourceEve
 export function observeClaudeSdkMessage(message: Record<string, unknown>): SubagentObservation[] {
   if (isClaudeSidechainMessage(message)) {
     const parentToolUseId = asString(message.parent_tool_use_id);
+    const agentId = asString(message.agent_id);
     const parentUuid = asString(message.parentUuid) ?? asString(message.parent_uuid);
     const sidechainMessageUuid = asString(message.uuid);
     const events = projectSidechainSafely(message);
@@ -231,6 +267,7 @@ export function observeClaudeSdkMessage(message: Record<string, unknown>): Subag
     return [{
       kind: 'timeline',
       ...(parentToolUseId ? { parentToolUseId } : {}),
+      ...(agentId ? { agentId } : {}),
       ...(parentUuid ? { parentUuid } : {}),
       ...(sidechainMessageUuid ? { sidechainMessageUuid } : {}),
       events,
@@ -275,13 +312,20 @@ export class ClaudeSidechainStreamAssembler {
   consume(message: Record<string, unknown>): SubagentObservation[] {
     if (message.type !== 'stream_event' || !isClaudeSidechainMessage(message)) return [];
     const parentToolUseId = asString(message.parent_tool_use_id);
+    const agentId = asString(message.agent_id);
     // 没有父工具 id 就无法定位是哪个子智能体：与既有 timeline 观察同一套路由前提，
-    // 拿不到就丢弃（不猜、不塞进父线程）。
-    if (!parentToolUseId) return [];
+    // 拿不到就丢弃（不猜、不塞进父线程）。forked-command/ambient 子智能体（如
+    // /review）没有 parent_tool_use_id，但帧上带 agent_id（= task_id），据此路由。
+    if (!parentToolUseId && !agentId) return [];
+    const route: SubagentRoute = {
+      routeKey: parentToolUseId ?? agentId!,
+      ...(parentToolUseId ? { parentToolUseId } : {}),
+      ...(agentId ? { agentId } : {}),
+    };
     const inner = asRecord(message.event);
     if (!inner || typeof inner.type !== 'string') return [];
     const index = typeof inner.index === 'number' ? inner.index : 0;
-    const key = `${parentToolUseId}#${index}`;
+    const key = `${route.routeKey}#${index}`;
 
     if (inner.type === 'content_block_start') {
       const block = asRecord(inner.content_block);
@@ -296,9 +340,9 @@ export class ClaudeSidechainStreamAssembler {
       this.buffers.set(key, buffer);
       return [];
     }
-    if (inner.type === 'content_block_stop') return this.flush(key, parentToolUseId);
+    if (inner.type === 'content_block_stop') return this.flush(key, route);
     // 一条消息结束：把该子智能体还没闭合的块一起收掉（同一条流里可能有多个块）。
-    if (inner.type === 'message_stop') return this.flushSubagent(parentToolUseId);
+    if (inner.type === 'message_stop') return this.flushSubagent(route);
     return [];
   }
 
@@ -306,18 +350,23 @@ export class ClaudeSidechainStreamAssembler {
     this.buffers.clear();
   }
 
-  private flush(key: string, parentToolUseId: string): SubagentObservation[] {
+  private flush(
+    key: string,
+    route: SubagentRoute,
+  ): SubagentObservation[] {
     const buffer = this.buffers.get(key);
     this.buffers.delete(key);
     if (!buffer) return [];
-    return materialize(parentToolUseId, buffer);
+    return materialize(route, buffer);
   }
 
-  private flushSubagent(parentToolUseId: string): SubagentObservation[] {
+  private flushSubagent(
+    route: SubagentRoute,
+  ): SubagentObservation[] {
     const observations: SubagentObservation[] = [];
     for (const key of [...this.buffers.keys()]) {
-      if (!key.startsWith(`${parentToolUseId}#`)) continue;
-      observations.push(...this.flush(key, parentToolUseId));
+      if (!key.startsWith(`${route.routeKey}#`)) continue;
+      observations.push(...this.flush(key, route));
     }
     return observations;
   }
@@ -325,7 +374,7 @@ export class ClaudeSidechainStreamAssembler {
 
 /** 空白块（只有空格/换行）不合成消息，避免面板出现空行。 */
 function materialize(
-  parentToolUseId: string,
+  route: SubagentRoute,
   buffer: { kind: 'text' | 'reasoning'; text: string },
 ): SubagentObservation[] {
   if (buffer.text.trim().length === 0) return [];
@@ -334,7 +383,40 @@ function materialize(
     : { type: 'text', text: buffer.text };
   return [{
     kind: 'timeline',
-    parentToolUseId,
+    // parentToolUseId 用于常规 Agent/Task 子智能体路由；forked-command/ambient
+    // 子智能体没有它，靠 agentId 路由。二者至少给一个。
+    ...(route.parentToolUseId ? { parentToolUseId: route.parentToolUseId } : {}),
+    ...(route.agentId ? { agentId: route.agentId } : {}),
     events: [{ kind: 'assistant_message', content: [block] }],
+  }];
+}
+
+/**
+ * 读取任务输出文件（task_notification.output_file），投影成该子智能体时间线的
+ * 最终正文。
+ *
+ * 背景：ambient/forked 任务（如 `/review` → forked code-review）设
+ * `skip_transcript: true`——CLI 不为其写子 transcript、也不向 SDK 流转发侧链帧，
+ * 运行期唯一内容通道是 agentProgressSummaries 的一行摘要；**完整输出**只在任务
+ * 结束时写到 output_file 并由 task_notification 通知。读不到（文件不存在/越界）
+ * 返回空数组，不视为错误——文件通道是尽力而为的补充。
+ */
+export async function readTaskOutputFile(
+  filePath: string,
+  route: SubagentRoute,
+): Promise<SubagentObservation[]> {
+  let content: string;
+  try {
+    content = await fs.promises.readFile(filePath, 'utf8');
+  } catch {
+    return [];
+  }
+  const text = content.trim();
+  if (text.length === 0) return [];
+  return [{
+    kind: 'timeline',
+    ...(route.parentToolUseId ? { parentToolUseId: route.parentToolUseId } : {}),
+    ...(route.agentId ? { agentId: route.agentId } : {}),
+    events: [{ kind: 'assistant_message', content: [{ type: 'text', text }] }],
   }];
 }

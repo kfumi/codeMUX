@@ -18,6 +18,7 @@ import { formatAdditionalDirectoriesPrompt } from './additionalDirectories.js';
 import { resolveClaudeExecutable } from './claudeExecutable.js';
 import { loadProviderRuntime, isRuntimeError, type RuntimeLoadResult } from './runtimeLoader.js';
 import { loadClaudeSdk, type ClaudeSdkModule } from './sdkLoader.js';
+import { claudeDebugLine, isClaudeDebugLogging } from './claudeDebugLog.js';
 import {
   buildClaudeCompactBoundaryEvent,
   isManualCompactPrompt,
@@ -66,6 +67,7 @@ import { nextWithTimeout } from './claudeQueryTimeout.js';
 import { setLogCtx, writeLog } from './writeLog.js';
 import { resolveTurnTimeouts, type ResolvedTurnTimeouts, type TurnTimeouts } from './turnTimeouts.js';
 import { createTurnIdleGuard, type TurnIdleGuard } from './turnIdleGuard.js';
+import { SubagentIdleHold } from './claudeSubagentIdleHold.js';
 import { isNativeResumeFailure } from './runtimeErrors.js';
 import type { SidecarRuntime } from './runtimePort.js';
 
@@ -92,6 +94,12 @@ const CONTINUATION_QUIESCENCE_MS = 10_000;
  */
 const CONTINUATION_TOOL_DEFERRAL_MS = 60 * 60 * 1_000;
 /**
+ * 子智能体运行期间挂起空闲守卫的兜底上限。超过后恢复守卫，由正常空闲窗口回收
+ * 回合——防 SDK 挂死时回合永远挂着。远大于常规审查时长（forked `/review` 常跑
+ * 数分钟且静默），又小于「无限等待」。
+ */
+const SUBAGENT_IDLE_HOLD_CAP_MS = 30 * 60 * 1_000;
+/**
  * Delay ladder for re-reading the Claude session title: the CLI writes the
  * ai-title asynchronously *after* `result`, so the first reads can still see the
  * first-prompt fallback and must be retried.
@@ -103,8 +111,7 @@ const CLAUDE_TITLE_GENERATE_TIMEOUT_MS = 20_000;
 // Gate per-message stderr logs. Each stderr line is read by the Rust backend,
 // mutex-locked into a capture buffer, and logged via tracing — so per-message
 // writes during streaming (hundreds/sec) cause severe I/O and lock contention.
-// Enable with CODEMUX_MESSAGE_DEBUG=1 when debugging message flow.
-const DEBUG_MESSAGE_LOGS = process.env.CODEMUX_MESSAGE_DEBUG === '1';
+// Enable with CODEMUX_MESSAGE_DEBUG=1 or the settings debug-logging toggle.
 
 type SessionBootstrap = {
   sessionId?: string;
@@ -305,6 +312,14 @@ export class SessionRuntime implements SidecarRuntime {
   private promptStream: ClaudePromptStream | null = null;
   private queryIdleTimer: ReturnType<typeof setTimeout> | null = null;
   private subagents = new ClaudeTaskProtocolSource();
+  /**
+   * 子智能体（尤其 forked `/review` 这类 ambient 子智能体）运行期间挂起回合空闲
+   * 守卫；全部结算后恢复。对齐 t3code 的 promptInactivityPaused 语义：子智能体
+   * 活跃时的静默不是心跳丢失，不能把整轮对话判死。
+   */
+  private subagentIdleHold = new SubagentIdleHold({
+    capMs: SUBAGENT_IDLE_HOLD_CAP_MS,
+  });
   private warmQuery: WarmQuery | null = null;
   private warmPromise: Promise<WarmQuery | null> | null = null;
   private turnActive = false;
@@ -358,6 +373,11 @@ export class SessionRuntime implements SidecarRuntime {
   private lastQueryStartedAt = 0;
 
   async ensure(cmd: EnsureSessionCommand): Promise<void> {
+    // 调试开关确认行：重启后据此判断变量是否传进 sidecar——「开了像没开」
+    // 多半是这一层没继承到（终端会话 ≠ 应用进程会话）。
+    if (isClaudeDebugLogging()) {
+      process.stderr.write(claudeDebugLine('enabled CODEMUX_MESSAGE_DEBUG=1 (claude runtime)'));
+    }
     const normalized = this.normalizeConfig(cmd);
     this.timeouts = resolveTurnTimeouts(normalized.timeouts);
     const nextFingerprint = JSON.stringify(normalized);
@@ -1200,6 +1220,16 @@ export class SessionRuntime implements SidecarRuntime {
       ...(mcpServers ? { mcpServers } : {}),
       ...(Object.keys(cleanSettings).length > 0 ? { settings: cleanSettings } : {}),
       includePartialMessages: true,
+      // 子智能体正文通道:SDK 默认只转发子智能体的 tool_use/tool_result 块(仅够
+      // 心跳计数),文本/思考块全被 CLI 吞掉——子智能体面板因此只有一行标题没有
+      // 内容。设 true 后完整子对话以带 parent_tool_use_id 的消息转发,折叠层按
+      // 该 id 路由进轨道。2026-12-09 /code-review 日志实证:模型花了 40s API/
+      // $0.57(transcript cost-state),SDK 流却只有 task_started 一帧。
+      forwardSubagentText: true,
+      // 子智能体进度摘要：CLI 每 ~30s fork 一次子会话生成一行摘要，走
+      // task_progress.summary。注意这不是心跳:子智能体等首个模型响应(冷缓存)
+      // 时可延迟最多 5 分钟,「会话无变化」时不发——长静默≠挂死。
+      agentProgressSummaries: true,
       systemPrompt: {
         type: 'preset',
         preset: 'claude_code',
@@ -1504,7 +1534,13 @@ export class SessionRuntime implements SidecarRuntime {
         return iterator.next();
       }
       if (this.turnIdleGuard?.isExpired()) {
-        throw new Error(`Query timed out: no message received for ${this.timeouts.idle_timeout_ms / 1000}s (after msg #${msgCount})`);
+        // 子智能体在跑时守卫内部过期不算失败：解除过期继续等（挂起语义，
+        // 真正的兜底由 shouldSuspend 的 cap 决定，不会无限挂）。
+        if (this.subagentIdleHold.shouldSuspend(this.subagents.hasRunningTasks())) {
+          this.turnIdleGuard.reset();
+        } else {
+          throw new Error(`Query timed out: no message received for ${this.timeouts.idle_timeout_ms / 1000}s (after msg #${msgCount})`);
+        }
       }
       return await nextWithTimeout(
         () => iterator.next(),
@@ -1516,7 +1552,9 @@ export class SessionRuntime implements SidecarRuntime {
           throw new Error(`Query timed out: no message received for ${this.timeouts.idle_timeout_ms / 1000}s (after msg #${msgCount})`);
         },
         [],
-        () => this.turnIdleGuard?.remainingIdleMs() === Infinity,
+        // 子智能体（forked /review 等）运行期间静默是常态：挂起空闲守卫，
+        // 计时器到期时不断重等而不是判死回合（对齐 t3code promptInactivityPaused）。
+        () => this.subagentIdleHold.shouldSuspend(this.subagents.hasRunningTasks()),
       );
     };
 
@@ -1528,6 +1566,11 @@ export class SessionRuntime implements SidecarRuntime {
         }
 
         this.turnIdleGuard?.reset();
+        // 子智能体全部结算后重置挂起兜底：下一个子智能体 episode 重新获得
+        // 完整的挂起窗口，而不是继承上一次已消耗的 cap。
+        if (!this.subagents.hasRunningTasks()) {
+          this.subagentIdleHold.settle();
+        }
 
         msgCount += 1;
         const msg = result.value as Record<string, unknown>;
@@ -1538,9 +1581,9 @@ export class SessionRuntime implements SidecarRuntime {
         if (messageUuid && appSessionId) {
           setLogCtx({ sessionId: appSessionId, messageId: messageUuid });
         }
-        if (DEBUG_MESSAGE_LOGS) {
+        if (isClaudeDebugLogging()) {
           const msgPreview = (() => { try { return JSON.stringify(msg).slice(0, 2000) } catch { return String(msg).slice(0, 2000) } })();
-          process.stderr.write(`[claude-debug] message #${msgCount} type=${msg.type} subtype=${String(msg.subtype || 'none')} preview=${msgPreview}\n`);
+          process.stderr.write(claudeDebugLine(`message #${msgCount} type=${msg.type} subtype=${String(msg.subtype || 'none')} preview=${msgPreview}`));
         }
 
         if (msg.type === 'system' && msg.subtype === 'status' && (msg as any).status === 'compacting') {
@@ -1578,17 +1621,23 @@ export class SessionRuntime implements SidecarRuntime {
         if (subagentEvents.length > 0) {
           this.emitSubagentEvents(subagentEvents);
         }
+        // task_notification.output_file：ambient/forked 任务（CLI 不转发侧链帧）
+        // 的完整输出通道。结束通知登记了待读文件就读进来投影成最终正文。
+        const outputEvents = await this.subagents.flushTaskOutputs(appSessionId ? { sessionId: appSessionId } : {});
+        if (outputEvents.length > 0) {
+          this.emitSubagentEvents(outputEvents);
+        }
 
         // 侧链帧「产不出任何事件」时最容易静默丢内容（子智能体的思考/正文就走
         // `stream_event` 增量）。开启 CODEMUX_MESSAGE_DEBUG=1 时记一行形状，便于定位。
-        if (DEBUG_MESSAGE_LOGS && subagentEvents.length === 0 && isClaudeSidechainMessage(msg as unknown as Record<string, unknown>)) {
+        if (isClaudeDebugLogging() && subagentEvents.length === 0 && isClaudeSidechainMessage(msg as unknown as Record<string, unknown>)) {
           const frame = msg as unknown as Record<string, unknown>;
           const inner = frame.event as Record<string, unknown> | undefined;
-          process.stderr.write(
-            `[claude-debug] SIDECHAIN no-events type=${String(frame.type)}`
+          process.stderr.write(claudeDebugLine(
+            `SIDECHAIN no-events type=${String(frame.type)}`
             + ` parent_tool_use_id=${String(frame.parent_tool_use_id ?? '(none)')}`
-            + ` inner=${String(inner?.type ?? '(none)')}\n`,
-          );
+            + ` inner=${String(inner?.type ?? '(none)')}`,
+          ));
         }
 
         if (!shouldForwardClaudeSdkMessage(msg)) {
@@ -1599,10 +1648,10 @@ export class SessionRuntime implements SidecarRuntime {
             ? normalizeClaudeCompactBoundaryMessage(result.value as Record<string, unknown>, appSessionId)
             : result.value;
 
-        if (DEBUG_MESSAGE_LOGS) {
+        if (isClaudeDebugLogging()) {
           const emitObj = eventToEmit as Record<string, unknown>;
           const emitPreview = (() => { try { return JSON.stringify(emitObj).slice(0, 1000) } catch { return String(emitObj).slice(0, 1000) } })();
-          process.stderr.write(`[claude-debug] EMIT type=${emitObj?.type ?? '(no type)'} preview=${emitPreview}\n`);
+          process.stderr.write(claudeDebugLine(`EMIT type=${emitObj?.type ?? '(no type)'} preview=${emitPreview}`));
         }
         let continuationContentActivity = false;
         if (msg.type === 'result') {
@@ -1718,8 +1767,8 @@ export class SessionRuntime implements SidecarRuntime {
         // fresh query instead of pushing into a dead stream.
         this.closeQueryHandle('query_ended');
       }
-      if (DEBUG_MESSAGE_LOGS) {
-        process.stderr.write(`[claude-debug] query iterator ended sessionId=${appSessionId || 'none'} msgCount=${msgCount} sawResult=${sawResult}\n`);
+      if (isClaudeDebugLogging()) {
+        process.stderr.write(claudeDebugLine(`query iterator ended sessionId=${appSessionId || 'none'} msgCount=${msgCount} sawResult=${sawResult}`));
       }
     } catch (err: unknown) {
       if (includeImages && isImageUnsupportedError(err) && prompt) {
@@ -1912,6 +1961,7 @@ export class SessionRuntime implements SidecarRuntime {
       return;
     }
     this.turnActive = false;
+    this.subagentIdleHold.settle();
     this.turnIdleGuard?.dispose();
     this.turnIdleGuard = undefined;
     emit({ type: 'sidecar_query_done' });

@@ -45,6 +45,9 @@ export function createTurnIdleGuard(options: TurnIdleGuardOptions): TurnIdleGuar
 
   return {
     reset() {
+      // 过期可恢复：挂起（子智能体运行）期间守卫可能内部过期，帧恢复流动后
+      // 必须解除过期重新武装，否则守卫在本回合永久失效、下一条消息即被判死。
+      expired = false;
       arm();
     },
     suspend() {
