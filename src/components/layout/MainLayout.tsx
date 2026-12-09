@@ -419,7 +419,12 @@ export function MainLayout({
                   'relative flex flex-1 flex-col bg-[hsl(var(--background))]',
                   isNarrow ? 'min-w-0' : 'min-w-110',
                 )}
-                style={{ '--summary-content-shift': `${summaryView.contentShift}px` } as CSSProperties}
+                /*
+                  摘要面板只在有项目的对话里存在（SummaryPanelSurface 以 projectPath 判空）。
+                  没有项目时面板不渲染，位移也必须归零，否则切换到一个无项目的对话后
+                  正文列仍带着上一个会话「钉住」留下的左移，右侧留下一块空白。
+                */
+                style={{ '--summary-content-shift': `${projectOpenPath ? summaryView.contentShift : 0}px` } as CSSProperties}
               >
                 <ConversationFullViewHost
                   active={conversationSurfaceActive}

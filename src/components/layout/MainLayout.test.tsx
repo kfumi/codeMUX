@@ -178,6 +178,27 @@ describe('MainLayout', () => {
     expect(document.querySelector('[data-testid="summary-panel-surface"]')).toBeTruthy();
   });
 
+  it('无项目的对话即使面板仍钉住也不保留右侧空白（位移归零）', () => {
+    // 用户在上一个有项目的对话里把摘要钉住（shift 档，正文列左移），
+    // 再切到一个没有项目的对话：面板因无 projectPath 不渲染，位移也必须归零，
+    // 否则右侧会留下一块永远没有内容的空白。
+    useSummaryPanelStore.getState().setMetrics({ availableWidth: 1400, contentWidth: 768 });
+    useSummaryPanelStore.getState().setPinned(true);
+
+    render(
+      <MainLayout sidebar={<div>sidebar</div>} projectOpenPath={null}>
+        <div>content</div>
+      </MainLayout>,
+    );
+
+    const pane = document.querySelector('[data-conversation-pane]') as HTMLElement;
+    expect(pane.style.getPropertyValue('--summary-content-shift')).toBe('0px');
+    // 面板拿到的 projectPath 为 null（真实组件据此不渲染），
+    // 且位移已归零 —— 二者共同保证右侧不再留白。
+    const surface = document.querySelector('[data-testid="summary-panel-surface"]') as HTMLElement;
+    expect(surface.dataset.project).toBe('null');
+  });
+
   it('routes the sidebar accessory into the floating control strip, not the title bar copy', () => {
     render(
       <MainLayout
