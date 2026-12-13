@@ -83,6 +83,12 @@ export interface SemanticSeeds {
    */
   effortGreen: string;
   effortMaxAccent: string;
+  /**
+   * 正文链接的固定蓝（`--codemux-link`）。链接蓝是「这套设计语言的常量」：
+   * 无论用户把强调色换成玫红 / 翠绿，消息正文里的文件与外链都保持经典链接蓝，
+   * 不与强调色联动（浅色 `#3a83f7`、深色 `#87b3fa`）。
+   */
+  link: string;
 }
 
 export const CODEX_LIGHT_SEEDS: ThemeSeeds = {
@@ -122,6 +128,7 @@ export const SEMANTIC_SEEDS: { light: SemanticSeeds; dark: SemanticSeeds } = {
     destructiveVivid: '#dc2626',
     effortGreen: '#16a34a',
     effortMaxAccent: '#3b82f6',
+    link: '#3a83f7',
   },
   dark: {
     success: '#40c977',
@@ -135,6 +142,7 @@ export const SEMANTIC_SEEDS: { light: SemanticSeeds; dark: SemanticSeeds } = {
     destructiveVivid: '#fa423e',
     effortGreen: '#22c55e',
     effortMaxAccent: '#3b82f6',
+    link: '#87b3fa',
   },
 };
 
@@ -529,7 +537,6 @@ const DERIVED_CSS_VARIABLES: Partial<Record<keyof DerivedPalette, string>> = {
   elevatedSecondary: '--secondary',
   hoverSurface: '--surface-3',
   iconAccent: '--sidebar-accent',
-  textAccent: '--codemux-link',
   textForeground: '--foreground',
   textForegroundSecondary: '--muted-foreground',
   textForegroundTertiary: '--foreground-tertiary',
@@ -588,6 +595,9 @@ export function deriveThemeTokens(seeds: ThemeSeeds, isDark: boolean): Record<st
   // 思考强度滑块的固定参考色，取值见 `SemanticSeeds.effortGreen`。
   set('--effort-green', hexToRgb(semantic.effortGreen));
   set('--effort-max-accent', hexToRgb(semantic.effortMaxAccent));
+  // 正文链接蓝是固定语义种子（`SemanticSeeds.link`），不随强调色漂移 ——
+  // 用户换强调色时消息里的文件链接 / 外链仍是经典链接蓝。
+  set('--codemux-link', hexToRgb(semantic.link));
   // 表单轮廓在深色下要走 borderHeavy：`border` 与弹窗/悬停面（surface-3）
   // 是同一个公式算出来的同一个值，字段放在弹窗里描边会整条消失。
   set('--input', hexToRgb(isDark ? palette.borderHeavy : palette.border));

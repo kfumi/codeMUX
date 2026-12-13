@@ -263,16 +263,17 @@ describe('appearance preferences', () => {
       hover: root.style.getPropertyValue('--accent-bg-hover'),
       active: root.style.getPropertyValue('--accent-bg-active'),
       ring: root.style.getPropertyValue('--ring'),
-      link: root.style.getPropertyValue('--codemux-link'),
       chip: root.style.getPropertyValue('--codemux-directive-bg'),
+      // 正文链接蓝是固定语义种子，换强调色时不应该动。
+      link: root.style.getPropertyValue('--codemux-link'),
     };
 
     applyAppearance({ ...DEFAULT_PREFS, accent: 'rose' }, false);
     expect(root.style.getPropertyValue('--accent-bg-hover')).not.toBe(azure.hover);
     expect(root.style.getPropertyValue('--accent-bg-active')).not.toBe(azure.active);
     expect(root.style.getPropertyValue('--ring')).not.toBe(azure.ring);
-    expect(root.style.getPropertyValue('--codemux-link')).not.toBe(azure.link);
     expect(root.style.getPropertyValue('--codemux-directive-bg')).not.toBe(azure.chip);
+    expect(root.style.getPropertyValue('--codemux-link')).toBe(azure.link);
   });
 
   it('recolors the whole surface family when the contrast knob moves', () => {

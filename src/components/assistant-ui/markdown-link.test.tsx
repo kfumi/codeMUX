@@ -289,7 +289,7 @@ describe('CodeMuxMarkdownLink', () => {
     });
   });
 
-  it('renders absolute paths inside inline code as clickable file links', async () => {
+  it('lifts linkable absolute paths out of inline code, dropping the code wrapper', async () => {
     const { container } = render(
       <Streamdown
         mode="static"
@@ -303,6 +303,25 @@ describe('CodeMuxMarkdownLink', () => {
 
     const links = await within(container).findAllByRole('link');
     expect(links.map((link) => link.textContent)).toEqual(['App.tsx']);
+    // 命中路径的行内 code 必须整块剥出：链接不再留在 `<code>` 里，
+    // 否则 Streamdown 的行内代码背景块会裹着链接，与裸路径链接两种观感。
+    expect(container.querySelector('code')).toBeNull();
+  });
+
+  it('keeps inline code without linkable file references wrapped in code', () => {
+    const { container } = render(
+      <Streamdown
+        mode="static"
+        components={{ a: CodeMuxMarkdownLink }}
+        rehypePlugins={CODEMUX_MARKDOWN_REHYPE_PLUGINS}
+        linkSafety={{ enabled: false }}
+      >
+        {'运行 `npm run build`。'}
+      </Streamdown>,
+    );
+
+    expect(within(container).queryAllByRole('link')).toEqual([]);
+    expect(container.querySelector('code')).not.toBeNull();
   });
 
   it('rejects bare filenames, paths outside the project, and directories', async () => {

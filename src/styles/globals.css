@@ -1067,14 +1067,10 @@ html.cmx-panel-resizing webview {
 
 .aui-md a.aui-md-a {
   color: hsl(var(--codemux-link)) !important;
-  text-decoration: underline !important;
-  text-underline-offset: 2px;
-  text-decoration-color: hsl(var(--codemux-link) / 0.35) !important;
 }
 
 .aui-md a.aui-md-a:hover {
   color: hsl(var(--codemux-link) / 0.82) !important;
-  text-decoration-color: hsl(var(--codemux-link) / 0.7) !important;
 }
 
 .aui-md {

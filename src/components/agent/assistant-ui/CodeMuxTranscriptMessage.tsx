@@ -14,6 +14,7 @@ import {
 } from '@/lib/activityRuns';
 import { MessageFooter, type MessageFooterStats, type MessageFooterVariant } from '@/components/assistant-ui/message-footer';
 import { CODEMUX_MARKDOWN_STREAMDOWN_PROPS } from '@/components/assistant-ui/markdown-text';
+import { useMarkdownLinkEpoch } from '@/components/assistant-ui/markdown-link';
 import { useIsNarrowViewport } from '@/hooks/useIsNarrowViewport';
 import { SubagentActivityCard } from '@/components/assistant-ui/subagent-activity';
 import { buildSubagentActivity } from '@/lib/subagentActivity';
@@ -130,6 +131,9 @@ export const CodeMuxTranscriptMessage = memo(function CodeMuxTranscriptMessage({
   liveThinkingSummary,
   runHeaderExternal = false,
 }: TranscriptMessageRenderInput) {
+  // 文件树 / 注册项目就绪状态翻转时重挂载正文 markdown，让链接化插件重跑
+  // （首次进入应用时消息可能先于 store 渲染，路径当时链不上）。
+  const linkEpoch = useMarkdownLinkEpoch();
   const hasSubagentToolCall = useMemo(
     () => message.content.some((part) => part.type === 'tool-call' && isSubAgentTool(part.toolName)),
     [message.content],
@@ -316,7 +320,7 @@ export const CodeMuxTranscriptMessage = memo(function CodeMuxTranscriptMessage({
             if (part.type === 'text') {
               return (
                 <div key={index} className="pl-1">
-                  <Streamdown mode="static" {...CODEMUX_MARKDOWN_STREAMDOWN_PROPS}>{part.text}</Streamdown>
+                  <Streamdown key={linkEpoch} mode="static" {...CODEMUX_MARKDOWN_STREAMDOWN_PROPS}>{part.text}</Streamdown>
                 </div>
               );
             }

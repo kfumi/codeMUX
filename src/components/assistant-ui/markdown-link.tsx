@@ -115,7 +115,7 @@ export function CodeMuxMarkdownLink({
         会变成块级子元素、被挤到独立一行。`align-middle` 让它按 x 高度中线居中。
       */}
       {fileLink ? (
-        <FileTypeIcon filePath={fileLink.path} className="mr-1 inline-block align-middle" />
+        <FileTypeIcon filePath={fileLink.path} className="mr-1 inline-block h-4 w-4 align-middle" />
       ) : null}
       {fileLink?.label ?? children}
     </a>
@@ -152,6 +152,19 @@ export function normalizeLocalMarkdownHref(href?: string): string | null {
 
 export function encodeLocalMarkdownHrefForSanitize(href: string): string {
   return `${LOCAL_FILE_LINK_ORIGIN}/?path=${encodeURIComponent(href)}`;
+}
+
+/**
+ * 文件路径链接化依赖两个异步 store（文件树 `treeRoot`、注册项目 `projects`）。
+ * 首次进入应用时，会话里的消息 markdown 可能先于它们就绪就渲染了：链接化按当时
+ * 的空 store 判定「不可链接」，之后 store 到位也不会自动重画（Streamdown 不订阅
+ * 这些 store）。返回一个随就绪状态翻转的 epoch 字符串，调用方把它当 React `key`
+ * 挂在 markdown 渲染层上，翻转时整块重挂载、rehype 插件按最新 store 重跑。
+ */
+export function useMarkdownLinkEpoch(): string {
+  const treeRoot = usePreviewStore((state) => state.treeRoot);
+  const projects = useProjectStore((state) => state.projects);
+  return `${treeRoot ? 'tree' : 'no-tree'}|${projects.length > 0 ? 'projects' : 'no-projects'}`;
 }
 
 /**
@@ -714,8 +727,63 @@ function rewritePlainFilePaths(node: unknown, options: CodemuxLocalFileLinkPlugi
       continue;
     }
 
+    // 行内 code（`` `path.ts` ``）：链接化时把命中项**剥出 code 元素**。否则链接留在
+    // `<code>` 里，Streamdown 的行内代码背景块会裹着链接，与裸路径链接两种观感。
+    // 剥法：code 内容必须是纯文本，整段按普通文本做链接化后**替换掉整个 code**；
+    // 没有可链接引用（普通代码片段、命令）就原样保留、不下钻，避免在 code 里
+    // 造出带背景的半截链接。
+    if (child.type === 'element' && child.tagName === 'code') {
+      const lifted = liftLinkableCodeElement(child, options);
+      if (lifted) {
+        node.children.splice(index, 1, ...lifted);
+        index += lifted.length - 1;
+      }
+      continue;
+    }
+
     rewritePlainFilePaths(child, options);
   }
+}
+
+/** 尝试把行内 `<code>` 的纯文本内容按文件路径链接化，命中时返回替换序列（不再有 code 包裹）。 */
+function liftLinkableCodeElement(
+  codeNode: MarkdownNode,
+  options: CodemuxLocalFileLinkPluginOptions,
+): MarkdownNode[] | null {
+  const children = codeNode.children;
+  if (!Array.isArray(children) || !children.every((part) => part.type === 'text' && typeof part.value === 'string')) {
+    return null;
+  }
+
+  const text = children.map((part) => part.value).join('');
+  const references = parsePlainFileReferences(text)
+    .map((reference) => resolveLinkablePlainFileReference(reference, options))
+    .filter((reference): reference is PlainFileReference => reference !== null);
+  if (references.length === 0) {
+    return null;
+  }
+
+  const replacement: MarkdownNode[] = [];
+  let cursor = 0;
+  for (const reference of references) {
+    if (reference.start > cursor) {
+      replacement.push({ type: 'text', value: text.slice(cursor, reference.start) });
+    }
+    replacement.push({
+      type: 'element',
+      tagName: 'a',
+      properties: {
+        href: encodeLocalMarkdownHrefForSanitize(reference.path),
+      },
+      children: [{ type: 'text', value: reference.label }],
+    });
+    cursor = reference.end;
+  }
+  if (cursor < text.length) {
+    replacement.push({ type: 'text', value: text.slice(cursor) });
+  }
+
+  return replacement;
 }
 
 type MarkdownNode = {

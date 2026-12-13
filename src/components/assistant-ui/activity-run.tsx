@@ -6,6 +6,7 @@ import { useAgentStore, type AgentMessage } from '@/stores/agentStore';
 import { resolveLiveStreamContent } from '@/components/agent/assistant-ui/liveStreamContent';
 import { thinkingTailLine } from '@/lib/activityRuns';
 import { CODEMUX_MARKDOWN_STREAMDOWN_PROPS } from '@/components/assistant-ui/markdown-text';
+import { useMarkdownLinkEpoch } from '@/components/assistant-ui/markdown-link';
 import { useIsNarrowViewport } from '@/hooks/useIsNarrowViewport';
 import { cn } from '@/lib/utils';
 
@@ -172,6 +173,9 @@ export function ActivityStepThinking({
   const summaryViewportRef = useRef<HTMLSpanElement>(null);
   const open = userOpen ?? false;
   const isNarrow = useIsNarrowViewport();
+  // 展开正文里的 markdown 链接化依赖文件树 / 注册项目 store；就绪状态翻转时
+  // 重挂载正文，让链接化插件按最新 store 重跑。
+  const linkEpoch = useMarkdownLinkEpoch();
   // 展开时摘要不渲染，也就不必计算（实时思考现在保留全文，全文正则不再免费）。
   const summarySource = streaming
     ? (previewText ?? text).slice(-SUMMARY_SOURCE_MAX_CHARS)
@@ -260,7 +264,7 @@ export function ActivityStepThinking({
           className="mt-0.5 pl-6 text-ui-body leading-relaxed text-muted-foreground"
         >
           {body ?? (
-            <Streamdown mode="static" {...CODEMUX_MARKDOWN_STREAMDOWN_PROPS}>
+            <Streamdown key={linkEpoch} mode="static" {...CODEMUX_MARKDOWN_STREAMDOWN_PROPS}>
               {text}
             </Streamdown>
           )}

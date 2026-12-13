@@ -247,7 +247,7 @@ describe('colorDerivation', () => {
     const a = deriveThemeTokens(base, false);
     const b = deriveThemeTokens(swapped, false);
 
-    // 强调色本身、强调背景与其两个态、焦点环、链接、指令 chip 必须一起变。
+    // 强调色本身、强调背景与其两个态、焦点环、指令 chip 必须一起变。
     for (const token of [
       '--primary',
       '--accent',
@@ -256,12 +256,14 @@ describe('colorDerivation', () => {
       '--accent-bg',
       '--accent-bg-hover',
       '--accent-bg-active',
-      '--codemux-link',
       '--codemux-directive-accent',
       '--codemux-directive-bg',
     ]) {
       expect(b[token], token).not.toBe(a[token]);
     }
+
+    // 正文链接蓝是固定语义种子，不跟强调色走。
+    expect(b['--codemux-link'], '--codemux-link').toBe(a['--codemux-link']);
 
     // 与强调色无关的中性层必须**原样不动** —— 这是「换色不牵动全局」的关键保证。
     for (const token of ['--background', '--foreground', '--muted-foreground', '--border', '--surface-1', '--surface-2']) {

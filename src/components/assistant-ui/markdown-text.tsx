@@ -7,7 +7,7 @@ import type { StreamdownProps } from "streamdown";
 import { code } from "@streamdown/code";
 import { memo } from "react";
 import { cn } from "@/lib/utils";
-import { CODEMUX_FILE_PREVIEW_REHYPE_PLUGINS, CODEMUX_MARKDOWN_REHYPE_PLUGINS, CodeMuxMarkdownLink } from "./markdown-link";
+import { CODEMUX_FILE_PREVIEW_REHYPE_PLUGINS, CODEMUX_MARKDOWN_REHYPE_PLUGINS, CodeMuxMarkdownLink, useMarkdownLinkEpoch } from "./markdown-link";
 import { CodeMuxMarkdownImage } from "./markdown-image";
 
 const defaultComponents = {
@@ -132,8 +132,12 @@ export const CODEMUX_FILE_PREVIEW_STREAMDOWN_PROPS: Omit<
 };
 
 const MarkdownTextImpl = () => {
+  // 文件树 / 注册项目就绪状态翻转时重挂载，让链接化插件按最新 store 重跑
+  // （首次进入应用时消息可能先于 store 渲染，路径当时链不上）。
+  const linkEpoch = useMarkdownLinkEpoch();
   return (
     <StreamdownTextPrimitive
+      key={linkEpoch}
       plugins={{ code }}
       shikiTheme={["github-light", "github-dark"]}
       className="aui-md"

@@ -1,5 +1,6 @@
 import type { AgentMessage } from '../../../stores/agentStore';
 import { MarkdownText, CODEMUX_MARKDOWN_STREAMDOWN_PROPS } from '@/components/assistant-ui/markdown-text';
+import { useMarkdownLinkEpoch } from '@/components/assistant-ui/markdown-link';
 import { Streamdown } from 'streamdown';
 import { memo, useEffect, useMemo, useState } from 'react';
 import {
@@ -132,8 +133,10 @@ export function CodeMuxReasoningMessagePart() {
 }
 
 function StaticMarkdownText({ text }: { text: string }) {
+  const linkEpoch = useMarkdownLinkEpoch();
   return (
     <Streamdown
+      key={linkEpoch}
       mode="static"
       {...CODEMUX_MARKDOWN_STREAMDOWN_PROPS}
     >
@@ -385,7 +388,7 @@ function CodeMuxToolCallMessagePartImpl({
               role="button"
               tabIndex={0}
               aria-label={`预览计划 ${exitPlanModePlanFilePath}`}
-              className="min-w-0 truncate align-middle text-ui-caption font-normal text-primary underline underline-offset-2 transition-colors hover:text-primary/80"
+              className="min-w-0 truncate align-middle text-ui-caption font-normal text-[hsl(var(--codemux-link))] transition-colors hover:text-[hsl(var(--codemux-link)/0.82)]"
               onClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
