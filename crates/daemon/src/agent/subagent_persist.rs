@@ -17,6 +17,31 @@ pub(crate) fn is_subagent_event(event: &Value) -> bool {
     )
 }
 
+/// Live-streaming deltas (`text_delta` / `reasoning_delta` / `tool_input_delta` /
+/// `content_started` / `content_finished`) are broadcast to live clients but never
+/// persisted to SQLite, matching `timeline_persist::LIVE_STREAMING_EVENT_TYPES`.
+/// Complete messages (`assistant_message`, `tool_started`, `tool_finished`, etc.)
+/// carry the durable transcript on reload; skipping per-token SQLite transactions
+/// avoids DB mutex contention when multiple subagents stream concurrently.
+pub(crate) fn is_live_streaming_subagent_event(event: &Value) -> bool {
+    if event.get("type").and_then(Value::as_str) != Some("subagent_timeline") {
+        return false;
+    }
+    matches!(
+        event
+            .get("event")
+            .and_then(|inner| inner.get("type"))
+            .and_then(Value::as_str),
+        Some(
+            "text_delta"
+                | "reasoning_delta"
+                | "tool_input_delta"
+                | "content_started"
+                | "content_finished"
+        )
+    )
+}
+
 /// Persist one raw sidecar event if it is a subagent event. Returns the
 /// broadcast copies for the session WS channel (empty when the event is not a
 /// subagent event or carries no session id). Copies stay unstamped: subagent
@@ -41,6 +66,9 @@ pub(crate) fn handle_sidecar_subagent_event(
 pub(crate) fn handle_sidecar_subagent_value(state: &crate::AppState, value: Value) -> Vec<Value> {
     if !is_subagent_event(&value) {
         return Vec::new();
+    }
+    if is_live_streaming_subagent_event(&value) {
+        return broadcast_copies(value);
     }
 
     let result = {
@@ -197,5 +225,45 @@ mod tests {
         )
         .is_empty());
         assert!(handle_sidecar_subagent_event(&state, "not-json").is_empty());
+    }
+
+    #[test]
+    fn live_streaming_subagent_deltas_are_broadcast_without_persisting_to_sqlite() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::schema::initialize_database(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, title, agent_kind, mode, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params!["session-1", "S", "opencode", "agent", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"],
+        )
+        .unwrap();
+        let state = crate::AppState {
+            db: std::sync::Mutex::new(conn),
+            config: std::sync::Mutex::new(crate::config::types::AppConfig::default()),
+            app_data_dir: std::path::PathBuf::new(),
+            runtime_resolver: crate::runtime::RuntimeResolver::new(std::path::PathBuf::new()),
+        };
+
+        let delta = serde_json::json!({
+            "type": "subagent_timeline",
+            "session_id": "session-1",
+            "subagent_id": "sub-1",
+            "event_id": "w-1",
+            "event": {
+                "type": "text_delta",
+                "index": 0,
+                "text": "hello",
+                "event_id": "e-1"
+            }
+        })
+        .to_string();
+
+        let broadcast = handle_sidecar_subagent_event(&state, &delta);
+        assert_eq!(broadcast.len(), 1);
+        assert_eq!(broadcast[0]["event"]["text"], serde_json::json!("hello"));
+
+        let db = state.db.lock().unwrap();
+        let persisted =
+            operations::load_session_subagent_events(&db, "session-1", "sub-1").unwrap();
+        assert!(persisted.is_empty(), "streaming deltas must not hit SQLite");
     }
 }

@@ -1,5 +1,5 @@
 import { ChevronRight, ChevronUp } from 'lucide-react';
-import { useMemo, useState, type ReactNode } from 'react';
+import { memo, useMemo, useState, type ReactNode } from 'react';
 import { Streamdown } from 'streamdown';
 
 import {
@@ -102,7 +102,7 @@ export function isLongTranscriptUserMessage(text: string): boolean {
  * 只读副本的消息行：与主线程同一套过程组语义——段首承载折叠组头，收起只藏过程步骤
  * （正文 / 问询卡 / data 卡照常）；含委派的行把过程步骤画进委派卡片。
  */
-export function CodeMuxTranscriptMessage({
+export const CodeMuxTranscriptMessage = memo(function CodeMuxTranscriptMessage({
   message,
   sessionId,
   timestamp,
@@ -130,11 +130,20 @@ export function CodeMuxTranscriptMessage({
   liveThinkingSummary,
   runHeaderExternal = false,
 }: TranscriptMessageRenderInput) {
-  const subagentSession = useSubagentStore((state) => state.sessions[sessionId]);
+  const hasSubagentToolCall = useMemo(
+    () => message.content.some((part) => part.type === 'tool-call' && isSubAgentTool(part.toolName)),
+    [message.content],
+  );
+  const subagentMetaRevision = useSubagentStore((state) => (
+    hasSubagentToolCall ? (state.sessions[sessionId]?.metaRevision ?? 0) : 0
+  ));
   const openSubagentInSidePanel = useSubagentStore((state) => state.openInSidePanel);
   // 委派（Task/Agent）：只读副本没有整段的事件下标，所以按
   // 「本条消息里能按 toolCallId 找到描述符的委派工具调用」判定。
   const subagentActivity = useMemo(() => {
+    if (!hasSubagentToolCall) return undefined;
+    void subagentMetaRevision;
+    const subagentSession = useSubagentStore.getState().sessions[sessionId];
     if (!subagentSession) return undefined;
     const { descriptors, order, events } = subagentSession;
     const subagentIds = order.filter((subagentId) => {
@@ -148,7 +157,7 @@ export function CodeMuxTranscriptMessage({
     });
     if (subagentIds.length === 0) return undefined;
     return buildSubagentActivity({ order: subagentIds, descriptors, events });
-  }, [message.content, subagentSession]);
+  }, [hasSubagentToolCall, message.content, sessionId, subagentMetaRevision]);
   const text = transcriptMessageText(message);
   // 整轮折叠（「已处理」开关）负责整轮的显隐。
   const shouldHideCollapsedContent = Boolean(
@@ -334,7 +343,7 @@ export function CodeMuxTranscriptMessage({
       {footer}
     </div>
   );
-}
+});
 
 export function TranscriptUserMessageBubble({
   text,

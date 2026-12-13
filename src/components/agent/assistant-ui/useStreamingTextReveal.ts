@@ -125,14 +125,18 @@ export function useStreamingTextReveal(text: string, streaming: boolean): string
   // 目标值放 ref：帧回调需要读到**最新**的 text，而 effect 不应因 text 变化而重启
   // （重启会重置 elapsed 计时，backlog 会永远追不上）。
   const targetRef = useRef(text);
-  useLayoutEffect(() => {
-    targetRef.current = text;
-  }, [text]);
-
+  const wakeLoopRef = useRef<(() => void) | null>(null);
   // 已释放长度是权威来源，放在 ref；用一个计数器触发重渲染，避免 ref 与 state
   // 两份真相互相覆盖。
   const revealedRef = useRef(text.length);
   const [, forceRender] = useReducer((n: number) => n + 1, 0);
+
+  useLayoutEffect(() => {
+    targetRef.current = text;
+    if (text.length > revealedRef.current) {
+      wakeLoopRef.current?.();
+    }
+  }, [text]);
 
   useEffect(() => {
     const horizonMs = readHorizonMs();
@@ -179,8 +183,8 @@ export function useStreamingTextReveal(text: string, streaming: boolean): string
         hasUncommitted = true;
       }
 
-      // 提交受全局闸门约束。不在这里为"已追平"开特例：闸门只延迟不丢弃，帧循环
-      // 常驻，下一次闸门打开时一定会把剩余字符补上。
+      // 提交受全局闸门约束。不在这里为"已追平"开特例：闸门只延迟不丢弃，
+      // 只要仍有未提交增量或未追平文本就继续排帧。
       let committed = 0;
       if (hasUncommitted && tryAcquireCommitSlot(now, minFrameMs)) {
         hasUncommitted = false;
@@ -195,12 +199,28 @@ export function useStreamingTextReveal(text: string, streaming: boolean): string
         recordRevealFrame(committed, now);
       }
 
-      // 常驻排帧：追平后不应停掉循环，否则下一批文字到达时无人推动释放。
+      // 追平且无待提交增量时暂停 rAF，避免思考/工具等待期间 60fps 空转；
+      // 下一批 text 到达时由 `wakeLoopRef` 立即唤醒。
+      if (hasUncommitted || revealedRef.current < targetRef.current.length) {
+        frame = requestAnimationFrame(step);
+      }
+    };
+
+    const ensureLoop = () => {
+      if (cancelled || frame !== 0) {
+        return;
+      }
+      lastFrameAt = performance.now();
       frame = requestAnimationFrame(step);
     };
 
-    frame = requestAnimationFrame(step);
+    wakeLoopRef.current = ensureLoop;
+    if (targetRef.current.length > revealedRef.current) {
+      ensureLoop();
+    }
+
     return () => {
+      wakeLoopRef.current = null;
       cancelled = true;
       if (frame) {
         cancelAnimationFrame(frame);

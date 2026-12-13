@@ -136,15 +136,19 @@ function getSubagentStatusIcon(status: SubagentStatus) {
 
 function SubagentSection({ sessionId, onOpenSubagent }: { sessionId: string | null; onOpenSubagent: () => void }) {
   const [collapsed, setCollapsed] = useState(true);
-  const sessionSubagents = useSubagentStore((state) => (sessionId ? state.sessions[sessionId] : undefined));
+  const subagentMetaRevision = useSubagentStore((state) => (
+    sessionId ? (state.sessions[sessionId]?.metaRevision ?? 0) : 0
+  ));
   const openInSidePanel = useSubagentStore((state) => state.openInSidePanel);
 
   const subagents = useMemo(() => {
+    void subagentMetaRevision;
+    const sessionSubagents = sessionId ? useSubagentStore.getState().sessions[sessionId] : undefined;
     if (!sessionSubagents) return [];
     return sessionSubagents.order
       .map((id) => sessionSubagents.descriptors[id])
       .filter((descriptor): descriptor is NonNullable<typeof descriptor> => Boolean(descriptor));
-  }, [sessionSubagents]);
+  }, [sessionId, subagentMetaRevision]);
 
   if (subagents.length === 0) return null;
 

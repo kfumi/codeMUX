@@ -129,13 +129,12 @@ export function SessionItem({
     state.events[session.id] ?? EMPTY_EVENTS,
     state.pendingPermissions[session.id] ?? EMPTY_PERMISSIONS,
   ));
-  const sessionEvents = useAgentStore((state) => state.events[session.id] ?? EMPTY_EVENTS);
-  const rememberedWorkingPath = useAgentStore((state) => state.sessionWorkingPaths[session.id] ?? null);
   const projects = useProjectStore((state) => state.projects);
-  const workingPath = resolveSessionWorkingPath(session, projects, {
-    events: sessionEvents,
-    rememberedPath: rememberedWorkingPath,
-  });
+  // 在 selector 内直接派生 workingPath 字符串：避免每次会话追加事件都重渲侧栏会话行。
+  const workingPath = useAgentStore((state) => resolveSessionWorkingPath(session, projects, {
+    events: state.events[session.id] ?? EMPTY_EVENTS,
+    rememberedPath: state.sessionWorkingPaths[session.id] ?? null,
+  }));
   const timeLabel = formatRelativeTime(session.updated_at);
   const ArchiveIcon = archiveIcon === 'archive' ? Archive : Undo2;
   const PinIcon = session.is_pinned ? PinOff : Pin;

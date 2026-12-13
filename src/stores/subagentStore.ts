@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 
 import { isCodeMuxSubagentTimelineEvent, isCodeMuxSubagentUpsertEvent, type SubagentStatus } from '@/lib/codeMuxProtocol';
+import { SUBAGENT_LIVE_TAIL_MAX_CHARS } from '@/lib/subagentStreamingTail';
 import { useSidePanelStore } from './sidePanelStore';
 
 export type { SubagentStatus };
@@ -24,10 +25,23 @@ export interface SessionSubagentsState {
   events: Record<string, Record<string, unknown>[]>;
   /** event_id dedupe across hydration + live delivery. */
   seenEventIds: Record<string, Set<string>>;
+  /**
+   * Monotonic revision bumped ONLY on metadata / committed-timeline changes
+   * (upserts, hydration, non-streaming timeline events, or the first event of
+   * a subagent). Pure streaming deltas after the first event leave this
+   * unchanged so main-thread cards and popovers do not re-render per token.
+   */
+  metaRevision: number;
 }
 
 interface SubagentState {
   sessions: Record<string, SessionSubagentsState>;
+  /**
+   * Monotonic revision bumped ONLY when any subagent descriptor's running
+   * status changes (upsert status transition, hydrate, clear). Consumers like
+   * `useAgentNotifications` subscribe to this primitive instead of `sessions`.
+   */
+  runningStatusRevision: number;
   /**
    * True while the async flow is unsettled even though no descriptor is
    * running anymore: the last child just went terminal and the parent is
@@ -45,7 +59,7 @@ interface SubagentState {
 }
 
 function emptySessionState(): SessionSubagentsState {
-  return { order: [], descriptors: {}, events: {}, seenEventIds: {} };
+  return { order: [], descriptors: {}, events: {}, seenEventIds: {}, metaRevision: 0 };
 }
 
 function sessionState(sessions: Record<string, SessionSubagentsState>, sessionId: string): SessionSubagentsState {
@@ -59,10 +73,53 @@ export function subagentTabTitle(descriptor: SubagentDescriptor | undefined): st
 function isTerminalSubagentStatus(status: SubagentStatus): boolean {
   return status === 'completed' || status === 'failed' || status === 'canceled';
 }
+
 /** 工具帧的 `tool_use_id`（缺失或非字符串记空串）。 */
 function toolUseIdOf(event: Record<string, unknown> | undefined): string {
   const value = event?.tool_use_id;
   return typeof value === 'string' && value.length > 0 ? value : '';
+}
+
+function isPureStreamingTimelineEvent(event: Record<string, unknown>): boolean {
+  const type = event.type;
+  return type === 'text_delta'
+    || type === 'reasoning_delta'
+    || type === 'tool_input_delta'
+    || type === 'content_started'
+    || type === 'content_finished';
+}
+
+function deltaPayloadField(type: unknown): 'text' | 'partial_json' | undefined {
+  if (type === 'text_delta' || type === 'reasoning_delta') return 'text';
+  if (type === 'tool_input_delta') return 'partial_json';
+  return undefined;
+}
+
+function canCoalesceDeltaEvents(
+  previous: Record<string, unknown> | undefined,
+  incoming: Record<string, unknown>,
+): 'text' | 'partial_json' | undefined {
+  if (!previous) return undefined;
+  const field = deltaPayloadField(incoming.type);
+  if (!field || previous.type !== incoming.type) return undefined;
+  if (previous.index !== incoming.index) return undefined;
+  if (typeof previous[field] !== 'string' || typeof incoming[field] !== 'string') return undefined;
+  return field;
+}
+
+function mergeDeltaEvents(
+  previous: Record<string, unknown>,
+  incoming: Record<string, unknown>,
+  field: 'text' | 'partial_json',
+): Record<string, unknown> {
+  const combined = (previous[field] as string) + (incoming[field] as string);
+  const capped = field === 'text' && combined.length > SUBAGENT_LIVE_TAIL_MAX_CHARS
+    ? combined.slice(-SUBAGENT_LIVE_TAIL_MAX_CHARS)
+    : combined;
+  return {
+    ...previous,
+    [field]: capped,
+  };
 }
 
 /**
@@ -109,8 +166,164 @@ function mergeToolRefresh(
   };
 }
 
+type QueuedSubagentDelta = {
+  sessionId: string;
+  subagentId: string;
+  event: Record<string, unknown>;
+  eventIds: string[];
+};
+
+/**
+ * Frame-level batcher for live `subagent_timeline` streaming deltas (inspired by
+ * PI-Desktop's `createFrameBatcher`): coalesces high-frequency token deltas into
+ * at most one Zustand store commit per animation frame while preserving strict
+ * ordering by flushing immediately before any semantic event.
+ */
+const pendingDeltaQueue = new Map<string, QueuedSubagentDelta>();
+let pendingFrameHandle: number | null = null;
+let pendingUsesRaf = false;
+
+function cancelScheduledDeltaFlush(): void {
+  if (pendingFrameHandle === null) return;
+  if (pendingUsesRaf && typeof globalThis.cancelAnimationFrame === 'function') {
+    globalThis.cancelAnimationFrame(pendingFrameHandle);
+  } else {
+    globalThis.clearTimeout(pendingFrameHandle);
+  }
+  pendingFrameHandle = null;
+}
+
+function scheduleDeltaFlush(): void {
+  if (pendingFrameHandle !== null) return;
+  if (typeof globalThis.requestAnimationFrame === 'function') {
+    pendingUsesRaf = true;
+    pendingFrameHandle = globalThis.requestAnimationFrame(() => {
+      pendingFrameHandle = null;
+      flushPendingSubagentDeltas();
+    });
+    return;
+  }
+  pendingUsesRaf = false;
+  pendingFrameHandle = globalThis.setTimeout(() => {
+    pendingFrameHandle = null;
+    flushPendingSubagentDeltas();
+  }, 16) as unknown as number;
+}
+
+function applyOneEventToSession(
+  current: SessionSubagentsState,
+  subagentId: string,
+  event: Record<string, unknown>,
+  dedupeIds: readonly string[],
+): SessionSubagentsState | null {
+  let seen = current.seenEventIds[subagentId];
+  if (seen && dedupeIds.length > 0 && dedupeIds.every((id) => seen!.has(id))) {
+    return null;
+  }
+  if (!seen) {
+    seen = new Set<string>();
+  }
+  // Mutate the internal dedupe Set in place instead of cloning the whole Set
+  // on every delta (O(N^2) allocations). No React selector reads `seenEventIds`.
+  for (const id of dedupeIds) {
+    seen.add(id);
+  }
+
+  const timeline = current.events[subagentId] ?? [];
+  const wasEmpty = timeline.length === 0;
+  let nextTimeline: Record<string, unknown>[];
+
+  const coalesceField = canCoalesceDeltaEvents(timeline[timeline.length - 1], event);
+  if (coalesceField) {
+    nextTimeline = timeline.slice();
+    nextTimeline[nextTimeline.length - 1] = mergeDeltaEvents(
+      timeline[timeline.length - 1]!,
+      event,
+      coalesceField,
+    );
+  } else {
+    const refreshIndex = findToolRefreshIndex(timeline, event);
+    nextTimeline = refreshIndex >= 0
+      ? timeline.map((entry, index) => (index === refreshIndex ? mergeToolRefresh(entry, event) : entry))
+      : [...timeline, event];
+  }
+
+  const hasModelField = typeof event.model === 'string' && event.model.trim().length > 0;
+  const bumpMeta = wasEmpty || !isPureStreamingTimelineEvent(event) || hasModelField;
+
+  return {
+    ...current,
+    events: {
+      ...current.events,
+      [subagentId]: nextTimeline,
+    },
+    seenEventIds: current.seenEventIds[subagentId] === seen
+      ? current.seenEventIds
+      : { ...current.seenEventIds, [subagentId]: seen },
+    metaRevision: bumpMeta ? current.metaRevision + 1 : current.metaRevision,
+  };
+}
+
+/** Flush all frame-batched subagent streaming deltas in a single store commit. */
+export function flushPendingSubagentDeltas(): void {
+  cancelScheduledDeltaFlush();
+  if (pendingDeltaQueue.size === 0) return;
+  const items = [...pendingDeltaQueue.values()];
+  pendingDeltaQueue.clear();
+
+  useSubagentStore.setState((state) => {
+    let nextSessions: Record<string, SessionSubagentsState> | null = null;
+    for (const item of items) {
+      const sourceSessions = nextSessions ?? state.sessions;
+      const current = sessionState(sourceSessions, item.sessionId);
+      const updated = applyOneEventToSession(current, item.subagentId, item.event, item.eventIds);
+      if (updated) {
+        if (!nextSessions) {
+          nextSessions = { ...state.sessions };
+        }
+        nextSessions[item.sessionId] = updated;
+      }
+    }
+    return nextSessions ? { sessions: nextSessions } : state;
+  });
+}
+
+function enqueueStreamingDelta(
+  sessionId: string,
+  subagentId: string,
+  event: Record<string, unknown>,
+  eventId?: string,
+): void {
+  const dedupeId = typeof eventId === 'string' && eventId.length > 0
+    ? eventId
+    : typeof (event as { event_id?: unknown }).event_id === 'string'
+      ? (event as { event_id: string }).event_id
+      : undefined;
+  const field = deltaPayloadField(event.type);
+  if (!field) {
+    flushPendingSubagentDeltas();
+    useSubagentStore.getState().appendEvent(sessionId, subagentId, event, eventId);
+    return;
+  }
+  const key = `${sessionId}\0${subagentId}\0${String(event.type)}\0${String(event.index ?? '')}`;
+  const existing = pendingDeltaQueue.get(key);
+  if (existing && canCoalesceDeltaEvents(existing.event, event)) {
+    existing.event = mergeDeltaEvents(existing.event, event, field);
+    if (dedupeId) existing.eventIds.push(dedupeId);
+  } else {
+    pendingDeltaQueue.set(key, {
+      sessionId,
+      subagentId,
+      event,
+      eventIds: dedupeId ? [dedupeId] : [],
+    });
+  }
+  scheduleDeltaFlush();
+}
+
 export const useSubagentStore = create<SubagentState>((set, get) => ({
   sessions: {},
+  runningStatusRevision: 0,
   continuationPending: {},
 
   markContinuationSettled: (sessionId) => {
@@ -121,6 +334,7 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
 
   applyUpsert: (sessionId, event) => {
     if (!sessionId || !event.subagent_id) return;
+    flushPendingSubagentDeltas();
     set((state) => {
       const current = sessionState(state.sessions, sessionId);
       const existing = current.descriptors[event.subagent_id];
@@ -154,6 +368,7 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
         : hadRunning
           ? lastChildCompleted
           : state.continuationPending[sessionId] ?? false;
+      const statusChanged = !existing || existing.status !== status;
       return {
         sessions: {
           ...state.sessions,
@@ -163,8 +378,10 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
             descriptors: nextDescriptors,
             events: current.events,
             seenEventIds: current.seenEventIds,
+            metaRevision: current.metaRevision + 1,
           },
         },
+        runningStatusRevision: statusChanged ? state.runningStatusRevision + 1 : state.runningStatusRevision,
         continuationPending: { ...state.continuationPending, [sessionId]: continuationPending },
       };
     });
@@ -172,6 +389,7 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
 
   appendEvent: (sessionId, subagentId, event, eventId) => {
     if (!sessionId || !subagentId) return;
+    flushPendingSubagentDeltas();
     const dedupeId = typeof eventId === 'string' && eventId.length > 0
       ? eventId
       : typeof (event as { event_id?: unknown }).event_id === 'string'
@@ -179,35 +397,19 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
         : undefined;
     set((state) => {
       const current = sessionState(state.sessions, sessionId);
-      const seen = current.seenEventIds[subagentId] ?? new Set<string>();
-      if (dedupeId && seen.has(dedupeId)) {
-        return state;
-      }
-      const nextSeen = new Set(seen);
-      if (dedupeId) nextSeen.add(dedupeId);
-      // 同一 `tool_use_id` 的重复帧是输入刷新：就地刷新已有那一帧，不追加新的一帧。
-      const timeline = current.events[subagentId] ?? [];
-      const refreshIndex = findToolRefreshIndex(timeline, event);
-      const nextTimeline = refreshIndex >= 0
-        ? timeline.map((entry, index) => (index === refreshIndex ? mergeToolRefresh(entry, event) : entry))
-        : [...timeline, event];
+      const updated = applyOneEventToSession(current, subagentId, event, dedupeId ? [dedupeId] : []);
+      if (!updated) return state;
       return {
         sessions: {
           ...state.sessions,
-          [sessionId]: {
-            ...current,
-            events: {
-              ...current.events,
-              [subagentId]: nextTimeline,
-            },
-            seenEventIds: { ...current.seenEventIds, [subagentId]: nextSeen },
-          },
+          [sessionId]: updated,
         },
       };
     });
   },
 
   replaceSession: (sessionId, payload) => {
+    flushPendingSubagentDeltas();
     const descriptors: Record<string, SubagentDescriptor> = {};
     const order: string[] = [];
     for (const raw of Array.isArray(payload?.subagents) ? payload.subagents : []) {
@@ -249,8 +451,10 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
           descriptors: { ...descriptors },
           events,
           seenEventIds,
+          metaRevision: (state.sessions[sessionId]?.metaRevision ?? 0) + 1,
         },
       },
+      runningStatusRevision: state.runningStatusRevision + 1,
       // Hydrated history is settled by definition — only live upserts may arm
       // the continuation wait.
       continuationPending: { ...state.continuationPending, [sessionId]: false },
@@ -258,6 +462,12 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
   },
 
   clearSession: (sessionId) => {
+    // Drop any queued deltas belonging to this session before clearing.
+    for (const [key, item] of pendingDeltaQueue) {
+      if (item.sessionId === sessionId) {
+        pendingDeltaQueue.delete(key);
+      }
+    }
     set((state) => {
       const nextPending = { ...state.continuationPending };
       delete nextPending[sessionId];
@@ -268,7 +478,11 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
       }
       const sessions = { ...state.sessions };
       delete sessions[sessionId];
-      return { sessions, continuationPending: nextPending };
+      return {
+        sessions,
+        runningStatusRevision: state.runningStatusRevision + 1,
+        continuationPending: nextPending,
+      };
     });
   },
 
@@ -300,7 +514,11 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
       return true;
     }
     if (isCodeMuxSubagentTimelineEvent(data)) {
-      get().appendEvent(sessionId, data.subagent_id, data.event, data.event_id);
+      if (deltaPayloadField(data.event.type)) {
+        enqueueStreamingDelta(sessionId, data.subagent_id, data.event, data.event_id);
+      } else {
+        get().appendEvent(sessionId, data.subagent_id, data.event, data.event_id);
+      }
       return true;
     }
     return false;

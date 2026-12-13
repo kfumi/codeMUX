@@ -114,12 +114,44 @@ fn handle_sidecar_timeline_value(state: &crate::AppState, value: Value) -> Vec<V
         let Some(events) = value.get("events").and_then(Value::as_array) else {
             return Vec::new();
         };
-        let domain: Vec<Value> = events
+        let has_subagent = events
             .iter()
-            .filter(|event| is_code_mux_domain_event(event))
-            .cloned()
-            .collect();
-        return persist_and_stamp(state, &session_id, domain);
+            .any(crate::agent::subagent_persist::is_subagent_event);
+        if !has_subagent {
+            let domain: Vec<Value> = events
+                .iter()
+                .filter(|event| is_code_mux_domain_event(event))
+                .cloned()
+                .collect();
+            return persist_and_stamp(state, &session_id, domain);
+        }
+        // Mixed or subagent-only batch: preserve arrival order so DeltaCoalescer
+        // collapses consecutive deltas per (session_id, subagent_id, type, index).
+        let mut broadcast = Vec::with_capacity(events.len());
+        let mut pending_domain: Vec<Value> = Vec::new();
+        for event in events {
+            if crate::agent::subagent_persist::is_subagent_event(event) {
+                if !pending_domain.is_empty() {
+                    broadcast.extend(persist_and_stamp(
+                        state,
+                        &session_id,
+                        std::mem::take(&mut pending_domain),
+                    ));
+                }
+                broadcast.extend(
+                    crate::agent::subagent_persist::handle_sidecar_subagent_value(
+                        state,
+                        event.clone(),
+                    ),
+                );
+            } else if is_code_mux_domain_event(event) {
+                pending_domain.push(event.clone());
+            }
+        }
+        if !pending_domain.is_empty() {
+            broadcast.extend(persist_and_stamp(state, &session_id, pending_domain));
+        }
+        return broadcast;
     }
 
     if !is_code_mux_domain_event(&value) {
@@ -352,5 +384,56 @@ mod tests {
             )
             .unwrap();
         assert_eq!(stored, 2, "duplicate event_id must not persist twice");
+    }
+
+    #[test]
+    fn event_batch_with_subagent_deltas_flows_in_order_without_persisting_deltas() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::schema::initialize_database(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, title, agent_kind, mode, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params!["session-sub", "S", "opencode", "agent", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"],
+        )
+        .unwrap();
+        let state = crate::AppState {
+            db: std::sync::Mutex::new(conn),
+            config: std::sync::Mutex::new(crate::config::types::AppConfig::default()),
+            app_data_dir: std::path::PathBuf::new(),
+            runtime_resolver: crate::runtime::RuntimeResolver::new(std::path::PathBuf::new()),
+        };
+
+        let batch = serde_json::json!({
+            "type": "codemux_event_batch",
+            "session_id": "session-sub",
+            "events": [
+                {
+                    "type": "subagent_timeline",
+                    "session_id": "session-sub",
+                    "subagent_id": "sub-1",
+                    "event_id": "w-1",
+                    "event": { "type": "text_delta", "index": 0, "text": "a", "event_id": "e-1" }
+                },
+                {
+                    "type": "subagent_timeline",
+                    "session_id": "session-sub",
+                    "subagent_id": "sub-1",
+                    "event_id": "w-2",
+                    "event": { "type": "text_delta", "index": 0, "text": "b", "event_id": "e-2" }
+                }
+            ]
+        })
+        .to_string();
+
+        let broadcast = super::ingest_sidecar_event(&state, &batch);
+        assert_eq!(broadcast.len(), 2);
+
+        let mut coalescer = crate::companion::stream_coalescer::DeltaCoalescer::new();
+        let mut frames = Vec::new();
+        for event in broadcast {
+            frames.extend(coalescer.push(event));
+        }
+        frames.extend(coalescer.flush());
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0]["event"]["text"], serde_json::json!("ab"));
     }
 }

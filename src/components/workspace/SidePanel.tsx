@@ -7,7 +7,7 @@ import { readLayoutPreferences, updateLayoutPreferences } from '../../lib/layout
 import { LAYOUT_DIVIDER_CLASS } from '../../lib/layoutTokens';
 import { cn } from '../../lib/utils';
 import { useSessionStore } from '../../stores/sessionStore';
-import { useSidePanelStore, type SidePanelTab } from '../../stores/sidePanelStore';
+import { clampSidePanelWidth, useSidePanelStore, type SidePanelTab } from '../../stores/sidePanelStore';
 import { terminalRegistry } from '../../lib/terminal/sessionRegistry';
 import { applyBrowserVisibility, hideAllBrowserHosts } from '../../lib/browserVisibility';
 import { TooltipHint } from '../ui/tooltip';
@@ -204,18 +204,38 @@ export function SidePanel({ projectPath, scopeId, isVisible = true, contentSlotR
     const startX = event.clientX;
     const startWidth = panelWidth;
     const splitContainerWidth = panelRef.current?.parentElement?.getBoundingClientRect().width;
+    let latestWidth = startWidth;
+    let widthDirty = false;
+    let moveFrame: number | null = null;
+
+    const applyDomWidth = () => {
+      moveFrame = null;
+      if (!draggingRef.current || !panelRef.current) return;
+      panelRef.current.style.width = `${latestWidth}px`;
+    };
 
     const onMove = (moveEvent: MouseEvent) => {
       if (!draggingRef.current) return;
-      setPanelWidth(startWidth + startX - moveEvent.clientX, splitContainerWidth);
+      latestWidth = clampSidePanelWidth(startWidth + startX - moveEvent.clientX, splitContainerWidth);
+      widthDirty = true;
+      if (moveFrame === null) {
+        moveFrame = window.requestAnimationFrame(applyDomWidth);
+      }
     };
 
     const onUp = () => {
       draggingRef.current = false;
+      if (moveFrame !== null) {
+        window.cancelAnimationFrame(moveFrame);
+        moveFrame = null;
+      }
+      if (widthDirty) {
+        setPanelWidth(latestWidth, splitContainerWidth);
+      }
       setResizing(false);
       if (splitContainerWidth && splitContainerWidth > 0) {
         updateLayoutPreferences({
-          sidePanelRatio: useSidePanelStore.getState().panelWidth / splitContainerWidth,
+          sidePanelRatio: (widthDirty ? latestWidth : useSidePanelStore.getState().panelWidth) / splitContainerWidth,
         });
       }
       document.body.style.cursor = '';

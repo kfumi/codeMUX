@@ -171,6 +171,17 @@ function buildSubagentMessagePlan(
  * Composer, no queued messages, no Stop button: approvals stay in the parent
  * conversation. Loading / footer / auto-scroll follow the main thread.
  */
+const EMPTY_RAW_EVENTS: Record<string, unknown>[] = [];
+
+function isTrailingStreamingRawEvent(event: Record<string, unknown> | undefined): boolean {
+  const type = event?.type;
+  return type === 'text_delta'
+    || type === 'reasoning_delta'
+    || type === 'tool_input_delta'
+    || type === 'content_started'
+    || type === 'content_finished';
+}
+
 export function SubagentPreviewPanel({ sessionId, subagentId }: SubagentPreviewPanelProps) {
   const descriptor = useSubagentStore((state) => state.sessions[sessionId]?.descriptors[subagentId]);
   const rawEvents = useSubagentStore((state) => state.sessions[sessionId]?.events[subagentId]);
@@ -192,14 +203,46 @@ export function SubagentPreviewPanel({ sessionId, subagentId }: SubagentPreviewP
     () => descriptor?.title?.trim() || subagentTabTitle(descriptor),
     [descriptor],
   );
+  // 将「已提交前缀」与「尾部流式增量」切分：流式输出每帧只推进尾部增量，
+  // 已提交前缀的数组引用保持不变，避免 60fps 全量重跑 parseAgentEvent /
+  // convertAgentEventsToAssistantMessages / buildActivityRuns 以及历史行重渲。
+  const committedRawCacheRef = useRef<Record<string, unknown>[]>(EMPTY_RAW_EVENTS);
+  const { committedRawEvents, trailingRawEvents } = useMemo(() => {
+    const list = rawEvents ?? EMPTY_RAW_EVENTS;
+    let split = list.length;
+    while (split > 0 && isTrailingStreamingRawEvent(list[split - 1])) {
+      split -= 1;
+    }
+    const prev = committedRawCacheRef.current;
+    let committed: Record<string, unknown>[];
+    if (
+      prev.length === split
+      && (split === 0 || (prev[0] === list[0] && prev[split - 1] === list[split - 1]))
+    ) {
+      let same = true;
+      for (let i = 1; i < split - 1; i += 1) {
+        if (prev[i] !== list[i]) {
+          same = false;
+          break;
+        }
+      }
+      committed = same ? prev : list.slice(0, split);
+    } else {
+      committed = split === 0 ? EMPTY_RAW_EVENTS : list.slice(0, split);
+    }
+    committedRawCacheRef.current = committed;
+    const trailing = split < list.length ? list.slice(split) : EMPTY_RAW_EVENTS;
+    return { committedRawEvents: committed, trailingRawEvents: trailing };
+  }, [rawEvents]);
+
   // 模型名来自时间线事件（sidecar 在 `assistant_message` 上补的 `modelID`）；拿不到就
   // 退回 provider（`opencode` / `claude`），与节点卡同一个兜底规则。
   const headerModel = useMemo(() => {
-    const fromEvents = subagentModelFromEvents(rawEvents ?? []);
+    const fromEvents = subagentModelFromEvents(committedRawEvents);
     return fromEvents
       ? { value: fromEvents, source: 'event' as const }
       : { value: descriptor?.provider ?? '', source: 'provider' as const };
-  }, [rawEvents, descriptor?.provider]);
+  }, [committedRawEvents, descriptor?.provider]);
   const statusLabel = subagentStatusLabel(descriptor?.status ?? 'running');
 
   useEffect(() => {
@@ -228,9 +271,9 @@ export function SubagentPreviewPanel({ sessionId, subagentId }: SubagentPreviewP
     // parseAgentEvent accepts the raw object directly; the old
     // JSON.stringify round-trip re-serialized every subagent event only for the
     // parser to deserialize it again.
-    const parsed = (rawEvents ?? []).map((event) => parseAgentEvent(event));
+    const parsed = committedRawEvents.map((event) => parseAgentEvent(event));
     const parsedTimestamps = parsed.map((_message, index) => {
-      const raw = (rawEvents ?? [])[index] as { timestamp?: unknown } | undefined;
+      const raw = committedRawEvents[index] as { timestamp?: unknown } | undefined;
       const ts = typeof raw?.timestamp === 'string' ? Date.parse(raw.timestamp) : NaN;
       return Number.isFinite(ts) ? ts : 0;
     });
@@ -246,7 +289,7 @@ export function SubagentPreviewPanel({ sessionId, subagentId }: SubagentPreviewP
       parsedEvents: parsed,
       timestamps: parsedTimestamps,
     };
-  }, [rawEvents]);
+  }, [committedRawEvents]);
 
   // 子智能体的处理段（连续思考 + 工具）——与主线程同一套投影。
   const activityRuns = useMemo(() => {
@@ -291,7 +334,10 @@ export function SubagentPreviewPanel({ sessionId, subagentId }: SubagentPreviewP
    * 一半。没有这一段时，子智能体正文要等 provider 的 `assistant_message` 信封到达才整段
    * 出现 —— 也就是这条消息结束的那一刻。信封一到，尾部清空、文字挪进已提交消息。
    */
-  const liveTail = useMemo(() => subagentLiveTail(parsedEvents), [parsedEvents]);
+  const liveTail = useMemo(() => {
+    if (trailingRawEvents.length === 0) return subagentLiveTail([]);
+    return subagentLiveTail(trailingRawEvents.map((event) => parseAgentEvent(event)));
+  }, [trailingRawEvents]);
 
   // 运行尾段：未提交实时思考作为它的附加可见步骤参与成组与开合（与主线程同款）。
   const tailRun = useMemo(() => {

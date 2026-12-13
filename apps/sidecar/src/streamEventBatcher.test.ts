@@ -165,4 +165,55 @@ describe('stream event transport batching', () => {
       ],
     });
   });
+
+  it('batches consecutive subagent_timeline streaming deltas and flushes before semantic subagent frames', () => {
+    const writes: string[] = [];
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      writes.push(String(chunk));
+      return true;
+    });
+
+    emit({
+      type: 'subagent_timeline',
+      session_id: 'session-1',
+      subagent_id: 'sub-1',
+      event_id: 'w-1',
+      timestamp: '2026-09-22T00:00:00Z',
+      event: { type: 'text_delta', index: 0, text: 'hello ', event_id: 'e-1' },
+    });
+    emit({
+      type: 'subagent_timeline',
+      session_id: 'session-1',
+      subagent_id: 'sub-1',
+      event_id: 'w-2',
+      timestamp: '2026-09-22T00:00:00Z',
+      event: { type: 'text_delta', index: 0, text: 'world', event_id: 'e-2' },
+    });
+    emit({
+      type: 'subagent_timeline',
+      session_id: 'session-1',
+      subagent_id: 'sub-1',
+      event_id: 'w-3',
+      timestamp: '2026-09-22T00:00:01Z',
+      event: { type: 'tool_started', tool_use_id: 't-1', name: 'Grep', input: {} },
+    });
+
+    expect(writes).toHaveLength(2);
+    const first = JSON.parse(writes[0]);
+    expect(first.type).toBe('codemux_event_batch');
+    expect(first.events).toHaveLength(2);
+    expect(first.events[0]).toMatchObject({
+      type: 'subagent_timeline',
+      subagent_id: 'sub-1',
+      event_id: 'w-1',
+      event: { type: 'text_delta', text: 'hello ' },
+    });
+    expect(first.events[0].sequence).toBeUndefined();
+    expect(JSON.parse(writes[1])).toMatchObject({
+      type: 'subagent_timeline',
+      subagent_id: 'sub-1',
+      event_id: 'w-3',
+      event: { type: 'tool_started', tool_use_id: 't-1' },
+    });
+  });
 });

@@ -3,12 +3,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useSidePanelStore } from './sidePanelStore';
-import { useSubagentStore } from './subagentStore';
+import { flushPendingSubagentDeltas, useSubagentStore } from './subagentStore';
 
 
 describe('subagentStore', () => {
   beforeEach(() => {
-    useSubagentStore.setState({ sessions: {}, continuationPending: {} });
+    flushPendingSubagentDeltas();
+    useSubagentStore.setState({ sessions: {}, runningStatusRevision: 0, continuationPending: {} });
     useSidePanelStore.getState().reset();
   });
 
@@ -229,5 +230,74 @@ describe('subagentStore', () => {
     // Reopening the same card reuses the tab instead of stacking.
     useSubagentStore.getState().openInSidePanel('session-9', 'toolu_1');
     expect(useSidePanelStore.getState().tabs.filter((entry) => entry.subagentId === 'toolu_1')).toHaveLength(1);
+  });
+
+  it('frame-batches and coalesces consecutive streaming deltas without bumping metaRevision or runningStatusRevision', () => {
+    const store = useSubagentStore.getState();
+    store.applyUpsert('session-1', {
+      subagent_id: 'toolu_1',
+      provider: 'opencode',
+      title: 'explore',
+      status: 'running',
+      tool_call_id: 'toolu_1',
+    });
+    store.appendEvent('session-1', 'toolu_1', {
+      type: 'user_message',
+      content: 'start',
+      event_id: 'u-0',
+      timestamp: '2026-09-22T00:00:00Z',
+    }, 'u-0');
+
+    const metaBefore = useSubagentStore.getState().sessions['session-1']?.metaRevision;
+    const statusBefore = useSubagentStore.getState().runningStatusRevision;
+
+    for (let i = 0; i < 50; i += 1) {
+      store.routeSubagentSidecarEvent({
+        type: 'subagent_timeline',
+        session_id: 'session-1',
+        subagent_id: 'toolu_1',
+        event_id: `env-${i}`,
+        event: {
+          type: 'text_delta',
+          index: 0,
+          text: `${i},`,
+          event_id: `e-${i}`,
+          timestamp: '2026-09-22T00:00:01Z',
+        },
+      }, 'session-1');
+    }
+
+    // Still buffered until frame flush.
+    expect(useSubagentStore.getState().sessions['session-1']?.events['toolu_1']).toHaveLength(1);
+
+    flushPendingSubagentDeltas();
+
+    const sessionAfter = useSubagentStore.getState().sessions['session-1'];
+    expect(sessionAfter?.events['toolu_1']).toHaveLength(2);
+    expect((sessionAfter?.events['toolu_1']?.[1] as { text?: string }).text).toMatch(/^0,1,.*49,$/);
+    expect(sessionAfter?.metaRevision).toBe(metaBefore);
+    expect(useSubagentStore.getState().runningStatusRevision).toBe(statusBefore);
+
+    // Semantic event flushes any pending deltas first and bumps metaRevision.
+    store.routeSubagentSidecarEvent({
+      type: 'subagent_timeline',
+      session_id: 'session-1',
+      subagent_id: 'toolu_1',
+      event_id: 'env-tail',
+      event: { type: 'text_delta', index: 0, text: 'tail', event_id: 'e-tail' },
+    }, 'session-1');
+    store.routeSubagentSidecarEvent({
+      type: 'subagent_timeline',
+      session_id: 'session-1',
+      subagent_id: 'toolu_1',
+      event_id: 'env-tool',
+      event: { type: 'tool_started', tool_use_id: 'c1', name: 'Read', input: {}, event_id: 'e-tool' },
+    }, 'session-1');
+
+    const finalSession = useSubagentStore.getState().sessions['session-1'];
+    expect(finalSession?.events['toolu_1']).toHaveLength(3);
+    expect((finalSession?.events['toolu_1']?.[1] as { text?: string }).text).toMatch(/49,tail$/);
+    expect((finalSession?.events['toolu_1']?.[2] as { type?: string }).type).toBe('tool_started');
+    expect(finalSession?.metaRevision).toBe((metaBefore ?? 0) + 1);
   });
 });

@@ -643,6 +643,8 @@ pub fn initialize_database(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS idx_agent_session_mappings_app_session_id ON agent_session_mappings(app_session_id);
         CREATE INDEX IF NOT EXISTS idx_session_sources_app_session_id ON session_sources(app_session_id);
         CREATE INDEX IF NOT EXISTS idx_session_event_snapshots_session_id ON session_event_snapshots(session_id);
+        CREATE INDEX IF NOT EXISTS idx_session_event_snapshots_event_id ON session_event_snapshots(session_id, event_id);
+        CREATE INDEX IF NOT EXISTS idx_session_subagent_events_event_id ON session_subagent_events(session_id, subagent_id, event_id);
         "
     )?;
 

@@ -104,12 +104,14 @@ describe('流式平滑度采样的 DEV 门控', () => {
     vi.restoreAllMocks();
   });
 
-  it('DEV 下每帧采样一次：一次 60 帧的流式突发 = 60 次 recordRevealFrame', () => {
+  it('DEV 下每活跃帧采样一次，追平空转期不再白跑 rAF', () => {
     vi.stubEnv('DEV', true);
 
     driveStreamingBurst();
 
-    expect(recordRevealFrameMock).toHaveBeenCalledTimes(TOTAL_FRAMES);
+    // tick=0 先跑的 3 帧处于初始已追平态（无新文本），循环保持空闲不排帧；
+    // 其余 19 个 tick × 3 帧 = 57 帧均有未追平文本，每帧各采样一次。
+    expect(recordRevealFrameMock).toHaveBeenCalledTimes(TOTAL_FRAMES - FRAMES_PER_TICK);
     // 采样口径：每帧都调用，被节流跳过的帧传 0（不是"只在提交时调用"）。
     const committedValues = recordRevealFrameMock.mock.calls.map(([committed]) => committed as number);
     expect(committedValues.filter((value) => value === 0).length).toBeGreaterThan(0);

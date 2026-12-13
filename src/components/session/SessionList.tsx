@@ -140,28 +140,24 @@ export function SessionList({
   const canPickDirectory = hostCapabilities.has('dialog.directory');
   // 移动端以点击和纵向滚动为主；整行拖拽会禁用触摸滚动，也容易与轻扫冲突。
   const canReorderProjects = hostCapabilities.form !== 'mobile';
-  const {
-    sessions,
-    archivedSessions,
-    activeSessionId,
-    error: sessionError,
-    isLoading,
-    hasLoadedOnce: sessionsLoaded,
-    fetchSessions,
-    fetchArchivedSessions,
-    archiveSession,
-    setSessionPinned,
-    deleteSession,
-    updateSessionTitle,
-  } = useSessionStore();
-  const {
-    projects,
-    activeProjectId,
-    hasLoadedOnce: projectsLoaded,
-    fetchProjects,
-    deleteProject,
-    reorderProjects,
-  } = useProjectStore();
+  const sessions = useSessionStore((state) => state.sessions);
+  const archivedSessions = useSessionStore((state) => state.archivedSessions);
+  const activeSessionId = useSessionStore((state) => state.activeSessionId);
+  const sessionError = useSessionStore((state) => state.error);
+  const isLoading = useSessionStore((state) => state.isLoading);
+  const sessionsLoaded = useSessionStore((state) => state.hasLoadedOnce);
+  const fetchSessions = useSessionStore((state) => state.fetchSessions);
+  const fetchArchivedSessions = useSessionStore((state) => state.fetchArchivedSessions);
+  const archiveSession = useSessionStore((state) => state.archiveSession);
+  const setSessionPinned = useSessionStore((state) => state.setSessionPinned);
+  const deleteSession = useSessionStore((state) => state.deleteSession);
+  const updateSessionTitle = useSessionStore((state) => state.updateSessionTitle);
+  const projects = useProjectStore((state) => state.projects);
+  const activeProjectId = useProjectStore((state) => state.activeProjectId);
+  const projectsLoaded = useProjectStore((state) => state.hasLoadedOnce);
+  const fetchProjects = useProjectStore((state) => state.fetchProjects);
+  const deleteProject = useProjectStore((state) => state.deleteProject);
+  const reorderProjects = useProjectStore((state) => state.reorderProjects);
   const pinnedExpanded = useSidebarExpansionStore((state) => state.pinnedExpanded);
   const projectsExpanded = useSidebarExpansionStore((state) => state.projectsExpanded);
   const conversationsExpanded = useSidebarExpansionStore((state) => state.conversationsExpanded);

@@ -83,19 +83,34 @@ function getSidePanelNavigation(scopeId: string): SidePanelNavigationState {
   };
 }
 
+function AgentNotificationHost() {
+  useAgentNotifications();
+  return null;
+}
+
+function UnreadBadgeHost() {
+  useUnreadBadge();
+  return null;
+}
+
 function App() {
   const createSession = useSessionStore((state) => state.createSession);
   const deleteSession = useSessionStore((state) => state.deleteSession);
   const activeSessionId = useSessionStore((state) => state.activeSessionId);
-  const sessions = useSessionStore((state) => state.sessions);
+  const activeSessionProjectId = useSessionStore((state) => (
+    activeSessionId
+      ? (state.sessions.find((session) => session.id === activeSessionId)?.project_id ?? null)
+      : null
+  ));
   const setActiveSession = useSessionStore((state) => state.setActiveSession);
   const startQuery = useAgentStore((state) => state.startQuery);
   const activeTodos = useAgentStore((state) => activeSessionId ? state.todos[activeSessionId] ?? EMPTY_TODOS : EMPTY_TODOS);
   const fetchConfig = useSettingsStore((state) => state.fetchConfig);
-  const projects = useProjectStore((state) => state.projects);
   const setActiveProject = useProjectStore((state) => state.setActiveProject);
   const isDraftOpen = useNewSessionStore((state) => state.isDraftOpen);
   const draftProjectId = useNewSessionStore((state) => state.draftProjectId);
+  const activeProjectId = activeSessionProjectId ?? draftProjectId ?? null;
+  const sidePanelProjectPath = useProjectStore((state) => resolveProjectPath(activeProjectId, state.projects));
   const openDraft = useNewSessionStore((state) => state.openDraft);
   const closeDraft = useNewSessionStore((state) => state.closeDraft);
   const navigationLocation = useNavigationStore((state) => state.current);
@@ -122,13 +137,8 @@ function App() {
     return () => window.removeEventListener('keydown', handler);
   }, []);
 
-  const activeSession = activeSessionId ? sessions.find((session) => session.id === activeSessionId) : null;
-  const activeProjectId = activeSession?.project_id ?? draftProjectId ?? null;
-  const sidePanelProjectPath = resolveProjectPath(activeProjectId, projects);
   const sidePanelScopeId = activeSessionId ?? (isDraftOpen ? `draft:${draftProjectId ?? 'none'}` : 'home');
 
-  useAgentNotifications();
-  useUnreadBadge();
   useModelDisplayNames();
   // 启动预热免费模型目录：进 opencode 会话时选择器首屏即有免费分组，
   // 免费会话不闪供应商模型。成败都不阻塞启动（见 prefetch 实现）。
@@ -420,7 +430,7 @@ function App() {
     const resolvedModel = selectedModel?.trim() || agentDefaultConfigForDraft?.default_model?.trim() || undefined;
     const resolvedProviderId = selectedProviderId ?? agentDefaultConfigForDraft?.default_provider_id ?? settingsConfigForDraft?.active_provider_id ?? null;
     const rawCwd = await resolveDraftSessionCwd(
-      projects,
+      useProjectStore.getState().projects,
       draftProjectId,
       getStoredAgentCwd(),
       draftWorkspace,
@@ -585,6 +595,8 @@ function App() {
             )}
           </ErrorBoundary>
         </MainLayout>
+        <AgentNotificationHost />
+        <UnreadBadgeHost />
         <WebPairingConfirmHost />
         <DaemonStatusOverlay />
         <Toaster position="top-center" richColors />

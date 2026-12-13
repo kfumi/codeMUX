@@ -556,13 +556,17 @@ export function CodeMuxThread({ sessionId, footer }: CodeMuxThreadProps) {
   );
   // 委派（Task/Agent）：每个处理段里起了哪些子智能体、它们各自的进度。
   // 段头据此改画委派卡片；不含委派的段仍是普通组头。
-  const sessionSubagents = useSubagentStore((state) => state.sessions[sessionId]);
+  // 只订阅 metaRevision：纯流式增量（text_delta / reasoning_delta）不推进该版本，
+  // 避免子智能体吐字时每帧重渲整个主线程组件树。
+  const subagentMetaRevision = useSubagentStore((state) => state.sessions[sessionId]?.metaRevision ?? 0);
   // 委派投影在渲染等价时复用上一张表。子智能体每吐一个 delta，store 就换一次时间线
   // 数组身份；不比较的话 `threadRenderContextValue` 每来一个字换一次身份，主线程每一行
   // 已挂载消息都要重新协调（实测 24 行→41 次行渲染，120 行→201 次），主线程被占满后
   // 连两个每秒推进的计时器都跟着停跳。比较口径见 `subagentActivityEqual`。
   const subagentActivityCacheRef = useRef<Map<string, SubagentActivity>>(new Map());
   const subagentRunActivity = useMemo(() => {
+    void subagentMetaRevision;
+    const sessionSubagents = useSubagentStore.getState().sessions[sessionId];
     const next = buildRunSubagentActivity({
       runs: activityRuns.runs,
       agentEvents: events,
@@ -576,7 +580,7 @@ export function CodeMuxThread({ sessionId, footer }: CodeMuxThreadProps) {
     }
     subagentActivityCacheRef.current = next;
     return next;
-  }, [activityRuns, events, sessionSubagents]);
+  }, [activityRuns, events, sessionId, subagentMetaRevision]);
 
   // 运行中的尾段：实时思考作为它的附加可见步骤参与折叠组的开合（工单 05）。
   // runs 数组每次追加都重建，但 live 段同屏最多一个，这里取它的引用与开合语义。

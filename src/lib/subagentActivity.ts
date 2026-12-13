@@ -142,11 +142,19 @@ function timelineBounds(timeline: readonly Record<string, unknown>[]): {
 } {
   let startedAt: number | undefined;
   let endedAt: number | undefined;
-  for (const event of timeline) {
-    const ts = eventTimestamp(event);
-    if (ts === undefined) continue;
-    if (startedAt === undefined) startedAt = ts;
-    endedAt = ts;
+  for (let index = 0; index < timeline.length; index += 1) {
+    const ts = eventTimestamp(timeline[index]);
+    if (ts !== undefined) {
+      startedAt = ts;
+      break;
+    }
+  }
+  for (let index = timeline.length - 1; index >= 0; index -= 1) {
+    const ts = eventTimestamp(timeline[index]);
+    if (ts !== undefined) {
+      endedAt = ts;
+      break;
+    }
   }
   return { startedAt, endedAt };
 }
@@ -205,11 +213,21 @@ function isPureStreamEvent(event: Record<string, unknown> | undefined): boolean 
     || type === 'content_finished';
 }
 
-/** 新数组是否是旧数组的纯流式追加：旧前缀逐位同引用，且新增项全是流式增量。 */
+/** 新数组是否是旧数组的纯流式追加（或尾部流式增量就地合并）：步骤数必然不变。 */
 function isPureStreamExtension(
   timeline: readonly Record<string, unknown>[],
   previous: readonly Record<string, unknown>[],
 ): boolean {
+  if (timeline.length === previous.length && timeline.length > 0) {
+    const lastIndex = timeline.length - 1;
+    if (!isPureStreamEvent(previous[lastIndex]) || !isPureStreamEvent(timeline[lastIndex])) {
+      return false;
+    }
+    for (let index = 0; index < lastIndex; index += 1) {
+      if (timeline[index] !== previous[index]) return false;
+    }
+    return true;
+  }
   if (timeline.length <= previous.length) return false;
   for (let index = 0; index < previous.length; index += 1) {
     if (timeline[index] !== previous[index]) return false;

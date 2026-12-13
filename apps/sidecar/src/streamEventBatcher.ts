@@ -4,7 +4,7 @@ import { toCodeMuxStreamEvent, type CodeMuxStreamEvent } from './codeMuxProtocol
 const STREAM_EVENT_BATCH_INTERVAL_MS = 50;
 const STREAM_EVENT_BATCH_MAX_SIZE = 100;
 
-let pendingCodeMuxDeltas: CodeMuxStreamEvent[] = [];
+let pendingCodeMuxDeltas: Array<Record<string, unknown>> = [];
 let pendingTimer: NodeJS.Timeout | null = null;
 const nextSequenceBySession = new Map<string, number>();
 let wireSessionId: string | undefined;
@@ -90,7 +90,7 @@ export function emit(obj: unknown): void {
   const resolved = withResolvedSessionId(obj);
 
   if (isBatchableCodeMuxDelta(resolved)) {
-    queueCodeMuxEvent(withCodeMuxEnvelope(resolved) as CodeMuxStreamEvent);
+    queueCodeMuxEvent(withCodeMuxEnvelope(resolved) as Record<string, unknown>);
     return;
   }
 
@@ -123,7 +123,7 @@ export function emit(obj: unknown): void {
   writeJsonLine(withCodeMuxEnvelope(resolved));
 }
 
-function queueCodeMuxEvent(event: CodeMuxStreamEvent): void {
+function queueCodeMuxEvent(event: Record<string, unknown>): void {
   if (!isBatchableCodeMuxDelta(event)) {
     flushStreamEvents();
     writeJsonLine(event);
@@ -142,12 +142,24 @@ function flushCodeMuxDeltas(): void {
   writeJsonLine({ type: 'codemux_event_batch', session_id: batch[0]?.session_id, events: batch });
 }
 
-function isBatchableCodeMuxDelta(value: unknown): value is CodeMuxStreamEvent {
-  return Boolean(value)
-    && typeof value === 'object'
-    && ((value as { type?: unknown }).type === 'text_delta'
-      || (value as { type?: unknown }).type === 'reasoning_delta'
-      || (value as { type?: unknown }).type === 'tool_input_delta');
+function isDeltaEventType(type: unknown): boolean {
+  return type === 'text_delta'
+    || type === 'reasoning_delta'
+    || type === 'tool_input_delta';
+}
+
+function isBatchableCodeMuxDelta(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const record = value as { type?: unknown; event?: unknown };
+  if (isDeltaEventType(record.type)) {
+    return true;
+  }
+  if (record.type === 'subagent_timeline' && record.event && typeof record.event === 'object') {
+    return isDeltaEventType((record.event as { type?: unknown }).type);
+  }
+  return false;
 }
 
 function isExpectedProviderStreamEvent(value: unknown): boolean {

@@ -85,6 +85,12 @@ const PANEL_WIDTH_MIN = 320;
 const PANEL_WIDTH_MAX = 820;
 const PANEL_WIDTH_DEFAULT = 520;
 const MAIN_CONTENT_WIDTH_MIN = 440;
+
+export function clampSidePanelWidth(width: number, splitContainerWidth?: number): number {
+  const availableWidth = splitContainerWidth ?? (typeof window === 'undefined' ? PANEL_WIDTH_MAX : window.innerWidth);
+  const dynamicMax = Math.max(PANEL_WIDTH_MIN, availableWidth - MAIN_CONTENT_WIDTH_MIN);
+  return Math.min(dynamicMax, Math.max(PANEL_WIDTH_MIN, width));
+}
 const DEFAULT_SCOPE_ID = 'global';
 let terminalTabSequence = 0;
 let browserTabSequence = 0;
@@ -535,9 +541,7 @@ export const useSidePanelStore = create<SidePanelState>((set, get) => ({
   },
 
   setPanelWidth: (width: number, splitContainerWidth?: number) => {
-    const availableWidth = splitContainerWidth ?? (typeof window === 'undefined' ? PANEL_WIDTH_MAX : window.innerWidth);
-    const dynamicMax = Math.max(PANEL_WIDTH_MIN, availableWidth - MAIN_CONTENT_WIDTH_MIN);
-    set({ panelWidth: Math.min(dynamicMax, Math.max(PANEL_WIDTH_MIN, width)) });
+    set({ panelWidth: clampSidePanelWidth(width, splitContainerWidth) });
   },
 
   setResizing: (isResizing: boolean) => set({ isResizing }),

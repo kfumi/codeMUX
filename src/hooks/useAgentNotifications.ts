@@ -166,11 +166,12 @@ export function useAgentNotifications() {
   const events = useAgentStore((state) => state.events);
   const eventTimestamps = useAgentStore((state) => state.eventTimestamps);
   const isRunningBySession = useAgentStore((state) => state.isRunning);
-  const subagentSessions = useSubagentStore((state) => state.sessions);
+  const subagentStatusRevision = useSubagentStore((state) => state.runningStatusRevision);
   const sessions = useSessionStore((state) => state.sessions);
   const notificationSettings = useSettingsStore((state) => state.config?.notifications);
   const isAppInactive = useAppInactive();
   const seenNotificationKeysRef = useRef<Set<string>>(new Set());
+  const lastScannedSessionRef = useRef<Map<string, { eventsRef: AgentMessage[]; isRunning: boolean; subagentRev: number }>>(new Map());
   const hookStartedAtRef = useRef(Date.now());
   // Per session: the time at which its background subagents all reached a
   // terminal state. A terminal parent event stamped before this moment is the
@@ -209,6 +210,7 @@ export function useAgentNotifications() {
   // intermediate continuation result apart from the real end-of-flow result
   // (which arrives after the parent summarizes).
   useEffect(() => {
+    const subagentSessions = useSubagentStore.getState().sessions;
     for (const [sessionId, session] of Object.entries(subagentSessions)) {
       const hasRunning = session.order.some((id) => session.descriptors[id]?.status === 'running');
       if (hasRunning) {
@@ -219,7 +221,7 @@ export function useAgentNotifications() {
         subagentsAllTerminalAtRef.current.set(sessionId, Date.now());
       }
     }
-  }, [subagentSessions]);
+  }, [subagentStatusRevision]);
 
   useEffect(() => {
     const settings = notificationSettings ?? {
@@ -231,6 +233,22 @@ export function useAgentNotifications() {
     const shouldSendNotification = isAppInactive && settings.system_enabled;
 
     for (const [sessionId, sessionEvents] of Object.entries(events)) {
+      const runningNow = isRunningBySession[sessionId] ?? false;
+      const lastScanned = lastScannedSessionRef.current.get(sessionId);
+      if (
+        lastScanned
+        && lastScanned.eventsRef === sessionEvents
+        && lastScanned.isRunning === runningNow
+        && lastScanned.subagentRev === subagentStatusRevision
+      ) {
+        continue;
+      }
+      lastScannedSessionRef.current.set(sessionId, {
+        eventsRef: sessionEvents,
+        isRunning: runningNow,
+        subagentRev: subagentStatusRevision,
+      });
+
       // Scan all events, find the latest one that should trigger a notification
       for (let i = sessionEvents.length - 1; i >= 0; i--) {
         const event = sessionEvents[i];
@@ -296,5 +314,5 @@ export function useAgentNotifications() {
         break; // Only notify once per session
       }
     }
-  }, [capabilities.presentation, eventTimestamps, events, isAppInactive, isRunningBySession, notificationSettings, sessionTitles, subagentSessions]);
+  }, [capabilities.presentation, eventTimestamps, events, isAppInactive, isRunningBySession, notificationSettings, sessionTitles, subagentStatusRevision]);
 }

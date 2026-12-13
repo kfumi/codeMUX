@@ -890,6 +890,20 @@ struct GitChangedFilesRequest {
     baseline_tree: String,
 }
 
+/// Run a blocking `git` service call on Tokio's blocking pool so slow
+/// subprocesses (`git diff`, `git push`, `git status` on large repos) never
+/// stall async worker threads serving WebSocket frames or other HTTP requests.
+async fn run_blocking_git<T, F>(f: F) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|error| ApiError::internal(format!("git task panicked: {error}")))?
+        .map_err(ApiError::bad_request)
+}
+
 async fn git_changed_files(
     State(ctx): State<ServerContext>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -897,8 +911,10 @@ async fn git_changed_files(
     Json(body): Json<GitChangedFilesRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     authorize(&ctx, &headers, Some(peer))?;
-    let files = crate::services::git::get_git_changed_files(body.project_path, body.baseline_tree)
-        .map_err(ApiError::bad_request)?;
+    let files = run_blocking_git(move || {
+        crate::services::git::get_git_changed_files(body.project_path, body.baseline_tree)
+    })
+    .await?;
     Ok(Json(serde_json::json!(files)))
 }
 
@@ -909,8 +925,10 @@ async fn git_changed_files_since_head(
     Json(body): Json<GitProjectRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     authorize(&ctx, &headers, Some(peer))?;
-    let files = crate::services::git::get_git_changed_files_since_head(body.project_path)
-        .map_err(ApiError::bad_request)?;
+    let files = run_blocking_git(move || {
+        crate::services::git::get_git_changed_files_since_head(body.project_path)
+    })
+    .await?;
     Ok(Json(serde_json::json!(files)))
 }
 
@@ -921,8 +939,9 @@ async fn git_repository_state(
     Json(body): Json<GitProjectRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     authorize(&ctx, &headers, Some(peer))?;
-    let repo = crate::services::git::get_git_repository_state(body.project_path)
-        .map_err(ApiError::bad_request)?;
+    let repo =
+        run_blocking_git(move || crate::services::git::get_git_repository_state(body.project_path))
+            .await?;
     Ok(Json(serde_json::json!(repo)))
 }
 
@@ -941,9 +960,10 @@ async fn git_commit_graph(
     Json(body): Json<GitCommitGraphRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     authorize(&ctx, &headers, Some(peer))?;
-    let graph =
+    let graph = run_blocking_git(move || {
         crate::services::git::get_git_commit_graph(body.project_path, body.max_count, body.skip)
-            .map_err(ApiError::bad_request)?;
+    })
+    .await?;
     Ok(Json(serde_json::json!(graph)))
 }
 
@@ -962,8 +982,10 @@ async fn git_status_changes(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     authorize(&ctx, &headers, Some(peer))?;
     let area = parse_git_status_area(&body.area)?;
-    let changes = crate::services::git::get_git_status_changes(body.project_path, area)
-        .map_err(ApiError::bad_request)?;
+    let changes = run_blocking_git(move || {
+        crate::services::git::get_git_status_changes(body.project_path, area)
+    })
+    .await?;
     Ok(Json(serde_json::json!(changes)))
 }
 
@@ -994,9 +1016,10 @@ async fn git_status_change_detail(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     authorize(&ctx, &headers, Some(peer))?;
     let area = parse_git_status_area(&body.area)?;
-    let change =
+    let change = run_blocking_git(move || {
         crate::services::git::get_git_status_change_detail(body.project_path, area, body.file_path)
-            .map_err(ApiError::bad_request)?;
+    })
+    .await?;
     Ok(Json(serde_json::json!(change)))
 }
 
@@ -1014,8 +1037,10 @@ async fn git_stage(
     Json(body): Json<GitStageRequest>,
 ) -> Result<axum::http::StatusCode, ApiError> {
     authorize(&ctx, &headers, Some(peer))?;
-    crate::services::git::stage_git_status_changes(body.project_path, body.file_path)
-        .map_err(ApiError::bad_request)?;
+    run_blocking_git(move || {
+        crate::services::git::stage_git_status_changes(body.project_path, body.file_path)
+    })
+    .await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
@@ -1026,8 +1051,10 @@ async fn git_unstage(
     Json(body): Json<GitStageRequest>,
 ) -> Result<axum::http::StatusCode, ApiError> {
     authorize(&ctx, &headers, Some(peer))?;
-    crate::services::git::unstage_git_status_changes(body.project_path, body.file_path)
-        .map_err(ApiError::bad_request)?;
+    run_blocking_git(move || {
+        crate::services::git::unstage_git_status_changes(body.project_path, body.file_path)
+    })
+    .await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
@@ -1047,8 +1074,10 @@ async fn git_revert(
 ) -> Result<axum::http::StatusCode, ApiError> {
     authorize(&ctx, &headers, Some(peer))?;
     let area = parse_git_status_area(&body.area)?;
-    crate::services::git::revert_git_status_changes(body.project_path, area, body.file_path)
-        .map_err(ApiError::bad_request)?;
+    run_blocking_git(move || {
+        crate::services::git::revert_git_status_changes(body.project_path, area, body.file_path)
+    })
+    .await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
@@ -1067,8 +1096,10 @@ async fn git_create_branch(
     Json(body): Json<GitCreateBranchRequest>,
 ) -> Result<axum::http::StatusCode, ApiError> {
     authorize(&ctx, &headers, Some(peer))?;
-    crate::services::git::create_git_branch(body.project_path, body.branch_name, body.checkout)
-        .map_err(ApiError::bad_request)?;
+    run_blocking_git(move || {
+        crate::services::git::create_git_branch(body.project_path, body.branch_name, body.checkout)
+    })
+    .await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
@@ -1086,8 +1117,10 @@ async fn git_checkout_branch(
     Json(body): Json<GitCheckoutBranchRequest>,
 ) -> Result<axum::http::StatusCode, ApiError> {
     authorize(&ctx, &headers, Some(peer))?;
-    crate::services::git::checkout_git_branch(body.project_path, body.branch_name)
-        .map_err(ApiError::bad_request)?;
+    run_blocking_git(move || {
+        crate::services::git::checkout_git_branch(body.project_path, body.branch_name)
+    })
+    .await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
@@ -1098,8 +1131,9 @@ async fn git_list_worktrees(
     Query(body): Query<GitProjectRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     authorize(&ctx, &headers, Some(peer))?;
-    let worktrees = crate::services::git::list_git_worktrees(body.project_path)
-        .map_err(ApiError::bad_request)?;
+    let worktrees =
+        run_blocking_git(move || crate::services::git::list_git_worktrees(body.project_path))
+            .await?;
     Ok(Json(serde_json::json!(worktrees)))
 }
 
@@ -1118,12 +1152,14 @@ async fn git_create_worktree(
     Json(body): Json<GitCreateWorktreeRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     authorize(&ctx, &headers, Some(peer))?;
-    let worktree = crate::services::git::create_git_worktree(
-        body.project_path,
-        body.branch_name,
-        body.base_branch,
-    )
-    .map_err(ApiError::bad_request)?;
+    let worktree = run_blocking_git(move || {
+        crate::services::git::create_git_worktree(
+            body.project_path,
+            body.branch_name,
+            body.base_branch,
+        )
+    })
+    .await?;
     Ok(Json(serde_json::json!(worktree)))
 }
 
@@ -1141,8 +1177,10 @@ async fn git_commit(
     Json(body): Json<GitCommitRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     authorize(&ctx, &headers, Some(peer))?;
-    let commit = crate::services::git::commit_git_changes(body.project_path, body.message)
-        .map_err(ApiError::bad_request)?;
+    let commit = run_blocking_git(move || {
+        crate::services::git::commit_git_changes(body.project_path, body.message)
+    })
+    .await?;
     Ok(Json(serde_json::json!({ "commit": commit })))
 }
 
@@ -1153,7 +1191,7 @@ async fn git_push(
     Json(body): Json<GitProjectRequest>,
 ) -> Result<axum::http::StatusCode, ApiError> {
     authorize(&ctx, &headers, Some(peer))?;
-    crate::services::git::push_git_branch(body.project_path).map_err(ApiError::bad_request)?;
+    run_blocking_git(move || crate::services::git::push_git_branch(body.project_path)).await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 

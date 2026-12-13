@@ -26,31 +26,29 @@ interface SessionHeaderProps {
 const EMPTY_SESSION_EVENTS: AgentMessage[] = [];
 
 export function SessionHeader({ sessionId }: SessionHeaderProps) {
-  const {
-    sessions,
-    updateSessionTitle,
-    setSessionPinned,
-    archiveSession,
-    markSessionUnread,
-  } = useSessionStore();
-  const { projects } = useProjectStore();
+  const session = useSessionStore((state) => state.sessions.find((entry) => entry.id === sessionId));
+  const updateSessionTitle = useSessionStore((state) => state.updateSessionTitle);
+  const setSessionPinned = useSessionStore((state) => state.setSessionPinned);
+  const archiveSession = useSessionStore((state) => state.archiveSession);
+  const markSessionUnread = useSessionStore((state) => state.markSessionUnread);
+  const projects = useProjectStore((state) => state.projects);
   // 资源管理器是桌面壳概念,浏览器/移动形态隐藏入口(免留必然报错的操作)。
   const canOpenExplorer = useHostCapabilities().has('shell.explorer');
 
-  const session = sessions.find((entry) => entry.id === sessionId);
   const project = session?.project_id ? projects.find((entry) => entry.id === session.project_id) : null;
   const primaryProjectRoot = getPrimaryProjectRoot(project);
-  const sessionEvents = useAgentStore((state) => state.events[sessionId] ?? EMPTY_SESSION_EVENTS);
   // CLI 同步要求会话完全空闲:后台子智能体流未收尾同样要拦。
   const flowActive = useSessionFlowActive(sessionId);
   const resyncSessionFromNative = useAgentStore((state) => state.resyncSessionFromNative);
-  const rememberedWorkingPath = useAgentStore((state) => state.sessionWorkingPaths[sessionId] ?? null);
-  const workingPath = session
-    ? resolveSessionWorkingPath(session, projects, {
-      events: sessionEvents,
-      rememberedPath: rememberedWorkingPath,
-    })
-    : null;
+  // 在 selector 内直接派生 workingPath 字符串：避免每次追加事件都触发顶栏重渲染。
+  const workingPath = useAgentStore((state) => (
+    session
+      ? resolveSessionWorkingPath(session, projects, {
+        events: state.events[sessionId] ?? EMPTY_SESSION_EVENTS,
+        rememberedPath: state.sessionWorkingPaths[sessionId] ?? null,
+      })
+      : null
+  ));
   // 位置入口优先用会话实际工作目录（worktree 会话即 worktree），否则退回项目主根。
   const locationPath = workingPath ?? primaryProjectRoot;
 
