@@ -219,6 +219,8 @@ export interface CodemuxDesktopBridge {
   // 资源管理器 / 项目打开
   openInExplorer(path: string, reveal?: boolean): Promise<void>;
   openProjectPath(path: string, target: OpenTarget): Promise<void>;
+  /** 系统默认应用打开单个文件;resolve 值为空串 = 成功,非空 = 错误消息。 */
+  openPath(path: string): Promise<string>;
 
   // 外链(工单 09:接替原 plugin-shell open;main 仅放行 http/https)
   openExternal(url: string): Promise<void>;

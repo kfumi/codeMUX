@@ -82,6 +82,8 @@ const bridge = {
   // 资源管理器 / 项目打开
   openInExplorer: (path: string, reveal?: boolean) => invoke<void>('openInExplorer', { path, reveal }),
   openProjectPath: (path: string, target: string) => invoke<void>('openProjectPath', { path, target }),
+  // 系统默认应用打开单个文件(会话产物行的「使用默认应用打开」)
+  openPath: (path: string) => invoke<string>('openPath', path),
 
   // 外链(工单 09:main 仅放行 http/https,shell.openExternal)
   openExternal: (url: string) => invoke<void>('openExternal', url),

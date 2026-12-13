@@ -279,6 +279,13 @@ export function registerShellBridge(deps: ShellBridgeDeps): () => void {
     }
     return openProjectPath(targetPath, target);
   });
+  // 系统默认应用打开单个文件(shell.openPath;返回空串 = 成功,非空 = 错误消息)。
+  handle('openPath', (payload: unknown) => {
+    if (typeof payload !== 'string' || !payload) {
+      throw new Error('openPath 需要 path 字符串');
+    }
+    return shell.openPath(payload);
+  });
 
   // --- 对话框(工单 06;返回形状对齐 @tauri-apps/plugin-dialog:取消为 null)
   handle('showDialogOpen', async (payload: unknown) => {

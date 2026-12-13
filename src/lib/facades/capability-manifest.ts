@@ -90,6 +90,9 @@ export const CAPABILITY_MANIFEST: CapabilityEntry[] = [
   // VS Code 等)。同为桌面壳概念,浏览器/移动形态没有对应后端,项目菜单与
   // 「打开项目」按钮据此隐藏,而不是留一个必然失败的入口。
   { id: 'open.project-path', owner: 'shell', shellMethod: 'openProjectPath' },
+  // shell.open-path:用系统默认应用打开单个文件(Electron shell.openPath)。
+  // 会话产物行的「使用默认应用打开」据此隐藏,浏览器/移动形态没有对应后端。
+  { id: 'shell.open-path', owner: 'shell', shellMethod: 'openPath' },
   // companion.manage:「移动伴侣」管理本机对外的配对码 / 局域网 / 中继暴露,
   // daemon 管理面只接受回环来源(见 daemon-boundary/10),浏览器/移动形态点开
   // 必然报错 → 归为壳独占,图标轨与抽屉页脚据此隐藏入口。

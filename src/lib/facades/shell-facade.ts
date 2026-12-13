@@ -66,6 +66,8 @@ export const shellFacade = {
     bridgeCall((bridge) => bridge.ensureDirectory(path)),
   openInExplorer: (path: string, reveal?: boolean): Promise<void> =>
     bridgeCall((bridge) => bridge.openInExplorer(path, reveal)),
+  /** 系统默认应用打开单个文件;resolve 空串 = 成功,非空 = 系统错误消息。 */
+  openPath: (path: string): Promise<string> => bridgeCall((bridge) => bridge.openPath(path)),
   /**
    * 外链(工单 09):壳内走 main 侧 shell.openExternal(仅放行 http/https)。
    *

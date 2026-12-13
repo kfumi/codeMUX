@@ -16,7 +16,8 @@ import type { ToolCallMessagePartStatus } from '@assistant-ui/react';
 import { findSubagentIdByToolCallId } from '../../../lib/subagentActivity';
 import { useSubagentStore } from '../../../stores/subagentStore';
 import { INTERRUPT_MARKER } from '../../../lib/timeline/agentEventParsing';
-import { AlertTriangle, Check, Copy, Maximize2, ListTodo, XCircle, ChevronDown, ChevronRight, FileText } from 'lucide-react';
+import { AlertTriangle, Check, Copy, ExternalLink, FolderOpen, Maximize2, ListTodo, XCircle, ChevronDown, ChevronRight, FileText } from 'lucide-react';
+import { toast } from 'sonner';
 import { getCodeChangeFilePath, getCodeChangeStats, isCodeChangeTool, ToolCodeDiff } from '../ToolCodeDiff';
 import { TodoToolList } from '../TodoToolList';
 import { BrowserToolResult } from '../BrowserToolResult';
@@ -27,6 +28,17 @@ import { getTodoListForTool, readTodoExplanation } from '../../../lib/todoToolAr
 import { getDisplayableArgs, getShellCommand, getToolHeaderSummary, isShellCommandTool, normalizeToolName } from '../toolHeaderSummary';
 import { builtinMcpToolSegment } from '@/lib/builtinMcp';
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipHint } from '@/components/ui/tooltip';
+import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { useHostCapabilities } from '../../../hooks/useHostCapabilities';
+import { shellFacade } from '@/lib/facades/shell-facade';
+import { getProjectRelativePath } from '@/lib/composerReferences';
+import { resolveLocalMarkdownBasePath } from '@/components/assistant-ui/markdown-link';
 import { useSidePanelStore } from '../../../stores/sidePanelStore';
 import { cn } from '../../../lib/utils';
 import { isAskUserQuestionToolName } from '../../../lib/askUserQuestionTools';
@@ -1200,36 +1212,176 @@ function SessionSummaryCard({ event }: { event: Extract<AgentMessage, { kind: 's
       {expanded && (
         <div className="divide-y divide-border/35 border-t border-border/45 bg-[hsl(var(--surface-1))]/38">
           {diffs.map(({ diff, stats }, i) => (
-            <div
+            <SummaryFileRow
               key={`${diff.file}-${i}`}
-              role="button"
-              tabIndex={0}
-              className="group/row flex cursor-pointer items-center gap-3 px-4 py-2.5 text-xs transition-colors duration-fast hover:bg-[hsl(var(--surface-2))]/72 focus-visible:bg-[hsl(var(--surface-2))]/72 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-inset"
-              onClick={() => handleFileClick(diff)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  handleFileClick(diff);
-                }
-              }}
-            >
-              <FileTypeIcon filePath={diff.file} />
-              <span className="max-w-[28%] shrink-0 truncate text-foreground/80">
-                {getSummaryFileName(diff.file)}
-              </span>
-              <TooltipHint content={diff.file}>
-                <span className="flex-1 truncate text-left text-muted-foreground/70">
-                  {diff.file}
-                </span>
-              </TooltipHint>
-              <span className="inline-flex w-18 shrink-0 justify-end gap-1.5 tabular-nums">
-                <span className="rounded bg-diff-added/10 px-1 py-0.5 text-right text-diff-added">+{stats.additions}</span>
-                <span className="rounded bg-diff-removed/10 px-1 py-0.5 text-right text-diff-removed">−{stats.deletions}</span>
-              </span>
-            </div>
+              diff={diff}
+              additions={stats.additions}
+              deletions={stats.deletions}
+              onReview={() => handleFileClick(diff)}
+            />
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+type SessionDiffSummary = {
+  file: string;
+  patch?: string;
+  before?: string;
+  after?: string;
+};
+
+async function copySummaryPath(value: string) {
+  try {
+    await navigator.clipboard.writeText(value);
+    toast.success('已复制');
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : String(error));
+  }
+}
+
+async function openSummaryWithDefaultApp(path: string) {
+  try {
+    const error = await shellFacade.openPath(path);
+    if (error) {
+      toast.error(error);
+    }
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : String(error));
+  }
+}
+
+async function revealSummaryInExplorer(path: string) {
+  try {
+    await shellFacade.openInExplorer(path, true);
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : String(error));
+  }
+}
+
+function SummaryFileRow({
+  diff,
+  additions,
+  deletions,
+  onReview,
+}: {
+  diff: SessionDiffSummary;
+  additions: number;
+  deletions: number;
+  onReview: () => void;
+}) {
+  const openFileTab = useSidePanelStore((state) => state.openFileTab);
+  // 默认应用 / 资源管理器是桌面壳能力,浏览器/移动形态隐藏这两项。
+  const canOpenWithDefaultApp = useHostCapabilities().has('shell.open-path');
+  const canOpenExplorer = useHostCapabilities().has('shell.explorer');
+  const basePath = resolveLocalMarkdownBasePath(diff.file);
+  const relativePath = basePath ? getProjectRelativePath(diff.file, basePath) : diff.file;
+
+  const handleOpenInApp = () => {
+    void openFileTab(basePath, diff.file);
+  };
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      className="group/row flex cursor-pointer items-center gap-3 px-4 py-2.5 text-xs transition-colors duration-fast hover:bg-[hsl(var(--surface-2))]/72 focus-visible:bg-[hsl(var(--surface-2))]/72 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-inset"
+      onClick={onReview}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onReview();
+        }
+      }}
+    >
+      <FileTypeIcon filePath={diff.file} />
+      <span className="max-w-[28%] shrink-0 truncate text-foreground/80">
+        {getSummaryFileName(diff.file)}
+      </span>
+      <TooltipHint content={diff.file}>
+        <span className="flex-1 truncate text-left text-muted-foreground/70">
+          {diff.file}
+        </span>
+      </TooltipHint>
+      <span className="inline-flex w-18 shrink-0 justify-end gap-1.5 tabular-nums">
+        <span className="rounded bg-diff-added/10 px-1 py-0.5 text-right text-diff-added">+{additions}</span>
+        <span className="rounded bg-diff-removed/10 px-1 py-0.5 text-right text-diff-removed">−{deletions}</span>
+      </span>
+      <span
+        className="inline-flex shrink-0 items-center gap-0.5"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
+      >
+        <Button
+          type="button"
+          variant="secondary"
+          size="xs"
+          className="h-6 rounded-sm px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+          onClick={onReview}
+        >
+          审查
+        </Button>
+        {/* 打开 + 下拉箭头是一体 split button:共用一个软底容器,中缝一道发丝分隔线,
+            两半各自 hover 加重,圆角由容器统一裁切。 */}
+        <span className="inline-flex shrink-0 items-center overflow-hidden rounded-md bg-[hsl(var(--foreground)/0.05)]">
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            className="h-6 rounded-none px-2 text-xs font-normal text-muted-foreground hover:bg-[hsl(var(--foreground)/0.1)] hover:text-foreground dark:hover:bg-[hsl(var(--foreground)/0.1)]"
+            onClick={handleOpenInApp}
+          >
+            打开
+          </Button>
+          <span aria-hidden className="h-3.5 w-px shrink-0 bg-[hsl(var(--foreground)/0.14)]" />
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                aria-label="更多打开方式"
+                className="h-6 w-5 rounded-none px-0 text-muted-foreground hover:bg-[hsl(var(--foreground)/0.1)] hover:text-foreground dark:hover:bg-[hsl(var(--foreground)/0.1)]"
+              >
+                <ChevronDown className="h-3.5 w-3.5" />
+              </Button>
+            </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-44">
+            {canOpenWithDefaultApp ? (
+              <DropdownMenuItem
+                icon={<ExternalLink className="h-3.5 w-3.5" />}
+                onClick={() => void openSummaryWithDefaultApp(diff.file)}
+              >
+                使用默认应用打开
+              </DropdownMenuItem>
+            ) : null}
+            {canOpenExplorer ? (
+              <DropdownMenuItem
+                icon={<FolderOpen className="h-3.5 w-3.5" />}
+                onClick={() => void revealSummaryInExplorer(diff.file)}
+              >
+                在资源管理器中打开
+              </DropdownMenuItem>
+            ) : null}
+            {(canOpenWithDefaultApp || canOpenExplorer) ? <div className="my-1 h-px bg-border/60" /> : null}
+            <DropdownMenuItem
+              icon={<Copy className="h-3.5 w-3.5" />}
+              onClick={() => void copySummaryPath(diff.file)}
+            >
+              复制绝对路径
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              icon={<Copy className="h-3.5 w-3.5" />}
+              onClick={() => void copySummaryPath(relativePath)}
+            >
+              复制相对路径
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+          </DropdownMenu>
+        </span>
+      </span>
     </div>
   );
 }
