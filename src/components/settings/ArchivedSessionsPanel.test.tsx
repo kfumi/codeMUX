@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Session } from '../../types/session';
@@ -153,9 +153,53 @@ describe('ArchivedSessionsPanel', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '全部删除' }));
 
     expect((await screen.findByRole('alert')).textContent).toContain('已删除 1 个，1 个删除失败');
-    expect(deleteSession).toHaveBeenCalledWith('session-claude', { deferLocalUpdate: true });
-    expect(deleteSession).toHaveBeenCalledWith('session-codex', { deferLocalUpdate: true });
+    expect(deleteSession).toHaveBeenCalledWith('session-claude', { deferLocalUpdate: true, deleteNative: false });
+    expect(deleteSession).toHaveBeenCalledWith('session-codex', { deferLocalUpdate: true, deleteNative: false });
     expect(removeDeletedSessions).toHaveBeenCalledTimes(1);
     expect(removeDeletedSessions).toHaveBeenCalledWith(['session-claude']);
+  });
+
+  it('clear-all dialog shows the native-delete checkbox when filtered sessions support it', async () => {
+    render(<ArchivedSessionsPanel />);
+
+    fireEvent.click(screen.getByRole('button', { name: '全部删除' }));
+    const dialog = await screen.findByRole('dialog');
+
+    expect(within(dialog).getByLabelText('同时删除原生会话记录')).toBeTruthy();
+  });
+
+  it('passes deleteNative to every batched deletion when the checkbox is checked', async () => {
+    render(<ArchivedSessionsPanel />);
+
+    fireEvent.click(screen.getByRole('button', { name: '全部删除' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByLabelText('同时删除原生会话记录'));
+    fireEvent.click(within(dialog).getByRole('button', { name: '全部删除' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(deleteSession).toHaveBeenCalledWith('session-claude', { deferLocalUpdate: true, deleteNative: true });
+    expect(deleteSession).toHaveBeenCalledWith('session-codex', { deferLocalUpdate: true, deleteNative: true });
+    expect(removeDeletedSessions).toHaveBeenCalledWith(['session-claude', 'session-codex']);
+  });
+
+  it('resets the native-delete checkbox after the dialog is cancelled and reopened', async () => {
+    render(<ArchivedSessionsPanel />);
+
+    fireEvent.click(screen.getByRole('button', { name: '全部删除' }));
+    let dialog = await screen.findByRole('dialog');
+    const checkbox = within(dialog).getByLabelText('同时删除原生会话记录') as HTMLInputElement;
+    fireEvent.click(checkbox);
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+
+    fireEvent.click(screen.getByRole('button', { name: '全部删除' }));
+    dialog = await screen.findByRole('dialog');
+    const reopened = within(dialog).getByLabelText('同时删除原生会话记录');
+    expect(reopened.getAttribute('aria-checked')).not.toBe('true');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '全部删除' }));
+    await waitFor(() =>
+      expect(deleteSession).toHaveBeenCalledWith('session-claude', { deferLocalUpdate: true, deleteNative: false }),
+    );
+    expect(deleteSession).toHaveBeenCalledWith('session-codex', { deferLocalUpdate: true, deleteNative: false });
   });
 });

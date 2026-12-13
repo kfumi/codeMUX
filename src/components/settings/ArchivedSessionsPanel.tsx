@@ -90,6 +90,7 @@ export function ArchivedSessionsPanel() {
   const [deleteTarget, setDeleteTarget] = useState<Session | null>(null);
   const [deleteNative, setDeleteNative] = useState(false);
   const [clearConfirm, setClearConfirm] = useState(false);
+  const [clearDeleteNative, setClearDeleteNative] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
   const [clearError, setClearError] = useState<string | null>(null);
   const [resolvedTitles, setResolvedTitles] = useState<Record<string, string>>({});
@@ -144,6 +145,11 @@ export function ArchivedSessionsPanel() {
     return sortSessions(result, sortMode);
   }, [archivedSessions, keyword, projectId, agentKind, sortMode, resolvedTitles]);
 
+  const clearSupportsNativeDelete = useMemo(
+    () => filteredSessions.some((session) => supports(session.agent_kind, 'supports_native_delete')),
+    [filteredSessions],
+  );
+
   const handleDelete = async (session: Session) => {
     const success = await deleteSession(session.id, { deleteNative });
     if (success) {
@@ -160,7 +166,7 @@ export function ArchivedSessionsPanel() {
       const results = await settleWithConcurrency(
         sessionsToDelete,
         ARCHIVED_DELETE_CONCURRENCY,
-        (session) => deleteSession(session.id, { deferLocalUpdate: true }),
+        (session) => deleteSession(session.id, { deferLocalUpdate: true, deleteNative: clearDeleteNative }),
       );
       const deletedIds = results.flatMap((result, index) =>
         result.status === 'fulfilled' && result.value ? [sessionsToDelete[index].id] : [],
@@ -177,6 +183,7 @@ export function ArchivedSessionsPanel() {
         );
       } else {
         setClearConfirm(false);
+        setClearDeleteNative(false);
       }
     } finally {
       setIsClearing(false);
@@ -349,9 +356,25 @@ export function ArchivedSessionsPanel() {
 
       <ConfirmDialog
         open={clearConfirm}
-        onOpenChange={(open) => !isClearing && setClearConfirm(open)}
+        onOpenChange={(open) => {
+          if (!open && !isClearing) {
+            setClearConfirm(false);
+            setClearDeleteNative(false);
+          }
+        }}
         title="全部删除"
         description={`确定要删除当前筛选结果中的 ${filteredSessions.length} 个已归档对话吗？此操作不可撤销。`}
+        bodyContent={
+          clearSupportsNativeDelete ? (
+            <label className="flex cursor-pointer items-center gap-2 text-ui-compact text-foreground">
+              <Checkbox
+                checked={clearDeleteNative}
+                onCheckedChange={(checked) => setClearDeleteNative(checked === true)}
+              />
+              同时删除原生会话记录
+            </label>
+          ) : null
+        }
         confirmLabel="全部删除"
         variant="destructive"
         onConfirm={handleClearAll}

@@ -337,20 +337,26 @@ export function SessionList({
             toggleLabel="toggle-pinned-section"
             onToggle={togglePinnedExpanded}
           />
-          {sidebarSections.pinnedExpanded && pinnedSessions.map((session) => (
-            <SessionItem
-              key={session.id}
-              session={session}
-              isActive={session.id === activeSessionId}
-              onClick={() => {
-                onSelectSession(session.id, session.project_id ?? null);
-              }}
-              onTogglePinned={(pinned) => void setSessionPinned(session.id, pinned)}
-              onArchive={() => archiveSession(session.id)}
-              onDelete={(options) => void deleteSession(session.id, options)}
-              onRename={(title) => updateSessionTitle(session.id, title, { titleLocked: true })}
-            />
-          ))}
+          {sidebarSections.pinnedExpanded && (
+            // 与 ProjectGroup 的会话区同款 `pl-2` 缩进：置顶、项目下、对话三处
+            // 的会话图标落在同一垂直列上（分区标题仍在原列，不跟随缩进）。
+            <div className="space-y-0.5 pl-2">
+              {pinnedSessions.map((session) => (
+                <SessionItem
+                  key={session.id}
+                  session={session}
+                  isActive={session.id === activeSessionId}
+                  onClick={() => {
+                    onSelectSession(session.id, session.project_id ?? null);
+                  }}
+                  onTogglePinned={(pinned) => void setSessionPinned(session.id, pinned)}
+                  onArchive={() => archiveSession(session.id)}
+                  onDelete={(options) => void deleteSession(session.id, options)}
+                  onRename={(title) => updateSessionTitle(session.id, title, { titleLocked: true })}
+                />
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -474,26 +480,30 @@ export function SessionList({
           )}
         />
         {sidebarSections.conversationsExpanded && (
-          ungroupedSessions.length === 0 ? (
-            <p className="px-2.5 py-1 text-ui-compact text-[hsl(var(--sidebar-fg-tertiary))]">
-              暂无对话
-            </p>
-          ) : (
-            ungroupedSessions.map((session) => (
-              <SessionItem
-                key={session.id}
-                session={session}
-                isActive={session.id === activeSessionId}
-                onClick={() => {
-                  onSelectSession(session.id, null);
-                }}
-                onTogglePinned={(pinned) => void setSessionPinned(session.id, pinned)}
-                onArchive={() => archiveSession(session.id)}
-                onDelete={(options) => void deleteSession(session.id, options)}
-                onRename={(title) => updateSessionTitle(session.id, title, { titleLocked: true })}
-              />
-            ))
-          )
+          // 与 ProjectGroup 的会话区同款 `pl-2` 缩进：未分组对话与置顶、
+          // 项目下的会话图标对齐；空态提示也随之与项目分组内部一致。
+          <div className="space-y-0.5 pl-2">
+            {ungroupedSessions.length === 0 ? (
+              <p className="px-2.5 py-1 text-ui-compact text-[hsl(var(--sidebar-fg-tertiary))]">
+                暂无对话
+              </p>
+            ) : (
+              ungroupedSessions.map((session) => (
+                <SessionItem
+                  key={session.id}
+                  session={session}
+                  isActive={session.id === activeSessionId}
+                  onClick={() => {
+                    onSelectSession(session.id, null);
+                  }}
+                  onTogglePinned={(pinned) => void setSessionPinned(session.id, pinned)}
+                  onArchive={() => archiveSession(session.id)}
+                  onDelete={(options) => void deleteSession(session.id, options)}
+                  onRename={(title) => updateSessionTitle(session.id, title, { titleLocked: true })}
+                />
+              ))
+            )}
+          </div>
         )}
       </div>
       )}
