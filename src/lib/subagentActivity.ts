@@ -1,7 +1,8 @@
 import { formatElapsed } from '@/components/agent/assistant-ui/RunningElapsed';
 import { buildActivityRuns } from '@/lib/activityRuns';
 import { buildConversationTurns } from './timeline/turns';
-import { parseAgentEvent, type AgentMessage } from '@/stores/agentStore';
+import { parseAgentEvent } from './timeline/parse';
+import type { AgentMessage } from '@/stores/agentStore';
 import type { SubagentDescriptor, SubagentStatus } from '@/stores/subagentStore';
 
 /**

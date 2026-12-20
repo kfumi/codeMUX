@@ -71,10 +71,8 @@ import {
 } from '../../../stores/agentStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import {
-  reduceThreadWindow,
-  resolveMountedTurnStartEventIndex,
+  deriveThreadWindowSlice,
   shouldRenderFirstFrameSpacer,
-  THREAD_WINDOW_EVENT_THRESHOLD,
   THREAD_WINDOW_GROW_TRIGGER_TOP_PX,
   THREAD_WINDOW_INITIAL_COMMIT_TURNS,
 } from '../../../lib/threadWindow';
@@ -253,24 +251,14 @@ export function CodeMuxThread({ sessionId, footer }: CodeMuxThreadProps) {
   const growThreadWindowAction = useAgentStore((state) => state.growThreadWindow);
   const expandThreadWindowToSteady = useAgentStore((state) => state.expandThreadWindowToSteady);
   const resetThreadWindow = useAgentStore((state) => state.resetThreadWindow);
-  const windowingActive = events.length > THREAD_WINDOW_EVENT_THRESHOLD;
-  const threadWindow = useMemo(
+  const { windowingActive, threadWindow, mountStartEventIndex } = useMemo(
     () =>
-      windowingActive
-        ? reduceThreadWindow({
-            totalTurns: conversationTurns.length,
-            windowSize: storedWindowSize ?? THREAD_WINDOW_INITIAL_COMMIT_TURNS,
-            initialCommit: storedWindowSize === undefined,
-          })
-        : { mountedTurns: conversationTurns.length, hiddenAboveTurns: 0, bounded: false },
-    [windowingActive, conversationTurns.length, storedWindowSize],
-  );
-  const mountStartEventIndex = useMemo(
-    () =>
-      windowingActive && threadWindow.bounded
-        ? resolveMountedTurnStartEventIndex(conversationTurns, threadWindow.mountedTurns)
-        : 0,
-    [windowingActive, threadWindow.bounded, threadWindow.mountedTurns, conversationTurns],
+      deriveThreadWindowSlice({
+        eventCount: events.length,
+        turns: conversationTurns,
+        storedWindowSize,
+      }),
+    [events.length, conversationTurns, storedWindowSize],
   );
   // 会话切换（视口按 key 重挂载，但本组件不重挂载）时清掉上一会话的预算：
   // 下一次回到该会话重新从首帧语义开始（spec「窗口按 Session 重置」）。
@@ -2992,30 +2980,7 @@ export function incrementToolDurationMap(
 }
 
 export function buildToolDurationMap(events: AgentMessage[]): Record<string, number> {
-  const durations: Record<string, number> = {};
-
-  // Only use event-reported durations
-  for (const event of events) {
-    if (event.kind === 'raw' && event.data.type === 'tool_progress') {
-      const toolUseId = event.data.tool_use_id;
-      const elapsed = event.data.elapsed_time_seconds;
-      if (typeof toolUseId === 'string' && typeof elapsed === 'number') {
-        durations[toolUseId] = Math.round(elapsed * 1000);
-      }
-    }
-
-    if ((event.kind === 'raw' || event.kind === 'system') && event.data?.type === 'system' && event.data?.subtype === 'task_notification') {
-      const data = event.data as Record<string, unknown>;
-      const toolUseId = data.tool_use_id;
-      const usage = isRecord(data.usage) ? data.usage : undefined;
-      const durationMs = usage?.duration_ms;
-      if (typeof toolUseId === 'string' && typeof durationMs === 'number' && durationMs > 0) {
-        durations[toolUseId] = durationMs;
-      }
-    }
-  }
-
-  return durations;
+  return incrementToolDurationMap({}, events, 0);
 }
 
 function buildFooterStatsFromTurn(

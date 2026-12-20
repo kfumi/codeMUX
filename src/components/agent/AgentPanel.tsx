@@ -2,6 +2,10 @@ import { Profiler, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { toast } from 'sonner';
 
 import { getStoredAgentCwd, resolveSessionWorkingPath } from '../../lib/sessionCwd';
+import {
+  resolveConfiguredContextWindow,
+  resolveConfiguredPermissionConfig,
+} from '../../lib/sessionLaunchConfig';
 import { getProviderPrimaryModel } from '../../lib/agentProfileSelector';
 import { getActiveModelProvider, isProviderUsable } from '../../lib/modelProviders';
 import { normalizeReasoningEffort } from '../../lib/reasoningEffort';
@@ -156,11 +160,13 @@ export function AgentPanel({ sessionId }: AgentPanelProps) {
     agentKind,
     isFreeModelSession ? model : null,
   );
-  const configuredContextWindow = agentKind === 'codex' || agentKind === 'opencode' || agentKind === 'pi'
-    ? (isFreeModelSession
-      ? (freeCatalogContextWindow ?? freeListContextWindow)
-      : getProfileModelContextWindow(runtimeProvider, model))
-    : null;
+  const configuredContextWindow = resolveConfiguredContextWindow({
+    agentKind,
+    isFreeModel: isFreeModelSession,
+    freeCatalogContextWindow,
+    freeListContextWindow,
+    profileContextWindow: getProfileModelContextWindow(runtimeProvider, model),
+  });
   const [selectorModelState, setSelectorModelState] = useState(() => stripContext1mSuffix(session?.model ?? '') || activeProvider?.default_model.trim() || getProviderPrimaryModel(activeProvider) || '');
   const prevSessionIdRef = useRef<string | null>(null);
   const userModifiedRef = useRef(false);
@@ -196,11 +202,7 @@ export function AgentPanel({ sessionId }: AgentPanelProps) {
       return null;
     }
   }, [session?.permission_config]);
-  const configuredPermissionConfig = agentKind === 'codex'
-    ? config?.agent_configs.codex?.permission_config
-    : agentKind === 'pi'
-      ? config?.agent_configs.pi?.permission_config
-      : config?.agent_configs.claude_code.permission_config;
+  const configuredPermissionConfig = resolveConfiguredPermissionConfig(config, agentKind);
   const permissionConfig = useMemo(
     () => serializePermissionConfig(agentKind, rawPermissionConfig ?? configuredPermissionConfig),
     [agentKind, configuredPermissionConfig, rawPermissionConfig],

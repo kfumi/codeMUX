@@ -24,6 +24,10 @@ import { AgentModelSelector } from './AgentModelSelector';
 import { getProfileModelContextWindow } from './modelDisplay';
 import { DraftWorkspaceToolbar } from './DraftWorkspaceToolbar';
 import { resolveDraftProjectPath } from '../../lib/sessionCwd';
+import {
+  resolveConfiguredContextWindow,
+  resolveConfiguredPermissionConfig,
+} from '../../lib/sessionLaunchConfig';
 
 interface NewSessionPanelProps {
   onSubmit: (input: AgentInputPayload) => Promise<void> | void;
@@ -105,14 +109,16 @@ export function NewSessionPanel({ onSubmit }: NewSessionPanelProps) {
     isFreeSelection ? effectiveModel : null,
     'opencode',
   );
-  const configuredContextWindow = selectedAgentKind === 'codex' || selectedAgentKind === 'opencode' || selectedAgentKind === 'pi'
-    ? (isFreeSelection
-      ? (freeCatalogContextWindow ?? preferredModel?.contextWindow ?? null)
-      : getProfileModelContextWindow(
-        modelProviders.find((provider) => provider.id === effectiveProviderId) ?? null,
-        effectiveModel,
-      ))
-    : null;
+  const configuredContextWindow = resolveConfiguredContextWindow({
+    agentKind: selectedAgentKind,
+    isFreeModel: isFreeSelection,
+    freeCatalogContextWindow,
+    freeListContextWindow: preferredModel?.contextWindow ?? null,
+    profileContextWindow: getProfileModelContextWindow(
+      modelProviders.find((provider) => provider.id === effectiveProviderId) ?? null,
+      effectiveModel,
+    ),
+  });
   // 配置了默认值但免费目录还在途：先挂起发送，选择器显示加载中；目录回来后首屏即默认值，
   // 避免先闪列表第一个、用户在窗口期内发出跑错模型。无配置时不等待，行为与之前一致。
   const configuredMatched = (!configuredDefaultModelId && !configuredDefaultProviderId)
@@ -174,13 +180,7 @@ export function NewSessionPanel({ onSubmit }: NewSessionPanelProps) {
   }, [draftProjectPath, loadProjectSkills, selectedAgentKind]);
 
   useEffect(() => {
-    const configured = selectedAgentKind === 'codex'
-      ? config?.agent_configs.codex?.permission_config
-      : selectedAgentKind === 'opencode'
-        ? config?.agent_configs.opencode?.permission_config
-        : selectedAgentKind === 'pi'
-          ? config?.agent_configs.pi?.permission_config
-          : config?.agent_configs.claude_code.permission_config;
+    const configured = resolveConfiguredPermissionConfig(config, selectedAgentKind);
     setSelectedPermissionConfig(serializePermissionConfig(selectedAgentKind, configured));
     setSelectedPlanMode('off');
   }, [

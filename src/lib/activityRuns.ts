@@ -1,10 +1,10 @@
 import { builtinMcpToolSegment } from '@/lib/builtinMcp';
-import { isToolResultOnlyUserEvent } from '@/components/agent/assistant-ui/assistantCollapse';
-import { isHiddenAssistantThreadUserEvent } from '@/components/agent/assistant-ui/assistantResultTargets';
 import {
   isCodexCompactSummaryAssistantEvent,
+  isHiddenAssistantThreadUserEvent,
+  isToolResultOnlyUserEvent,
   visibleEventKinds,
-} from '@/components/agent/assistant-ui/convertAgentEvents';
+} from '@/lib/timeline/rowVisibility';
 import { isAskUserQuestionToolName } from '@/lib/askUserQuestionTools';
 import { getToolDisplayName, getToolHeaderSummary, normalizeToolName } from '@/components/agent/toolHeaderSummary';
 import { isSubagentToolName } from '@/lib/subagentTools';

@@ -155,3 +155,33 @@ export function findTurnIndexByEventIndex(
   }
   return owner;
 }
+
+export interface ThreadWindowSlice {
+  windowingActive: boolean;
+  threadWindow: ThreadWindowResolution;
+  mountStartEventIndex: number;
+}
+
+/**
+ * Single tail-window derivation shared by `CodeMuxThread` and
+ * `CodeMuxAssistantRuntime` so both always agree on the mounted slice.
+ */
+export function deriveThreadWindowSlice(input: {
+  eventCount: number;
+  turns: ReadonlyArray<{ eventIndices: ReadonlyArray<number> }>;
+  storedWindowSize: number | undefined;
+}): ThreadWindowSlice {
+  const windowingActive = input.eventCount > THREAD_WINDOW_EVENT_THRESHOLD;
+  const threadWindow: ThreadWindowResolution = windowingActive
+    ? reduceThreadWindow({
+        totalTurns: input.turns.length,
+        windowSize: input.storedWindowSize ?? THREAD_WINDOW_INITIAL_COMMIT_TURNS,
+        initialCommit: input.storedWindowSize === undefined,
+      })
+    : { mountedTurns: input.turns.length, hiddenAboveTurns: 0, bounded: false };
+  const mountStartEventIndex =
+    windowingActive && threadWindow.bounded
+      ? resolveMountedTurnStartEventIndex(input.turns, threadWindow.mountedTurns)
+      : 0;
+  return { windowingActive, threadWindow, mountStartEventIndex };
+}

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { subagentLiveTail, SUBAGENT_LIVE_TAIL_MAX_CHARS } from '@/lib/subagentStreamingTail';
-import { parseAgentEvent, type AgentMessage } from '@/stores/agentStore';
+import { parseAgentEvent } from '@/lib/timeline/parse';
+import type { AgentMessage } from '@/stores/agentStore';
 
 function parsed(raw: Record<string, unknown>): AgentMessage {
   return parseAgentEvent(raw);

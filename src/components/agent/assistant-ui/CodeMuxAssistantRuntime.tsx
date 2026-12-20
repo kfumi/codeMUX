@@ -17,12 +17,7 @@ import {
   type CodeMuxAssistantMessage,
   type CodeMuxAssistantPart,
 } from './convertAgentEvents';
-import {
-  reduceThreadWindow,
-  resolveMountedTurnStartEventIndex,
-  THREAD_WINDOW_EVENT_THRESHOLD,
-  THREAD_WINDOW_INITIAL_COMMIT_TURNS,
-} from '../../../lib/threadWindow';
+import { deriveThreadWindowSlice } from '../../../lib/threadWindow';
 import { reconcileAssistantMessages } from './assistantMessageIdentity';
 
 type CodeMuxAssistantRuntimeProviderProps = {
@@ -86,24 +81,14 @@ function SessionScopedAssistantRuntime({
   // 尾部挂载窗口（工单 03）：render 期派生，不由 layout effect 翻转。键缺失 = 首帧提交
   // （只挂载首帧预算）；跨过长会话阈值才启用，短会话逐字节保持全量。
   const storedWindowSize = useAgentStore((state) => state.threadWindowSizes[sessionId]);
-  const windowingActive = events.length > THREAD_WINDOW_EVENT_THRESHOLD;
-  const threadWindow = useMemo(
+  const { threadWindow, mountStartEventIndex } = useMemo(
     () =>
-      windowingActive
-        ? reduceThreadWindow({
-            totalTurns: conversationTurns.length,
-            windowSize: storedWindowSize ?? THREAD_WINDOW_INITIAL_COMMIT_TURNS,
-            initialCommit: storedWindowSize === undefined,
-          })
-        : { mountedTurns: conversationTurns.length, hiddenAboveTurns: 0, bounded: false },
-    [windowingActive, conversationTurns.length, storedWindowSize],
-  );
-  const mountStartEventIndex = useMemo(
-    () =>
-      windowingActive && threadWindow.bounded
-        ? resolveMountedTurnStartEventIndex(conversationTurns, threadWindow.mountedTurns)
-        : 0,
-    [windowingActive, threadWindow.bounded, threadWindow.mountedTurns, conversationTurns],
+      deriveThreadWindowSlice({
+        eventCount: events.length,
+        turns: conversationTurns,
+        storedWindowSize,
+      }),
+    [events.length, conversationTurns, storedWindowSize],
   );
   const mountedEvents = useMemo(
     () => (mountStartEventIndex > 0 ? events.slice(mountStartEventIndex) : events),

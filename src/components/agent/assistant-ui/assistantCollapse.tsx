@@ -6,7 +6,8 @@ import { Button } from '@/components/ui/button';
 import type { AgentMessage } from '@/stores/agentStore';
 import { isEphemeralLiveStreamNarrationEvent } from '@/stores/agentStore';
 
-import { buildAssistantResultTargetMap, isHiddenAssistantThreadUserEvent } from './assistantResultTargets';
+import { isHiddenAssistantThreadUserEvent, isToolResultOnlyUserEvent } from '../../../lib/timeline/rowVisibility';
+import { buildAssistantResultTargetMap } from './assistantResultTargets';
 import { formatElapsed } from './RunningElapsed';
 
 export type AssistantCollapseInfo = {
@@ -220,16 +221,7 @@ export function AssistantCollapseToggle({
   );
 }
 
-export function isToolResultOnlyUserEvent(event: AgentMessage): boolean {
-  if (event.kind !== 'user') return false;
-  const data = event.data as Record<string, unknown>;
-  const message = data.message;
-  if (!isRecord(message) || !Array.isArray(message.content) || message.content.length === 0) {
-    return false;
-  }
-
-  return message.content.every((block) => isRecord(block) && block.type === 'tool_result');
-}
+export { isToolResultOnlyUserEvent };
 
 function findTurnUserIndex(
   events: AgentMessage[],
@@ -355,10 +347,6 @@ function getTurnDurationMs(
   }
 
   return undefined;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /**

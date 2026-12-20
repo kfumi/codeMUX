@@ -1,5 +1,7 @@
 import type { AgentMessage } from '../../../stores/agentStore';
-import { isClaudeTaskNotificationUserEvent, isCodexCompactSummaryText } from '../../../lib/timeline/agentEventParsing';
+import { isHiddenAssistantThreadUserEvent } from '../../../lib/timeline/rowVisibility';
+
+export { isHiddenAssistantThreadUserEvent };
 
 export type AssistantResultTargetOptions = {
   allowImplicitResult?: boolean;
@@ -10,36 +12,6 @@ export function buildAssistantResultTargetSet(
   options: AssistantResultTargetOptions = {},
 ): Set<number> {
   return new Set(buildAssistantResultTargetMap(events, options).keys());
-}
-
-export function isHiddenAssistantThreadUserEvent(
-  event: Extract<AgentMessage, { kind: 'user' }>,
-): boolean {
-  const text = typeof event.data.content === 'string' ? event.data.content.trim() : '';
-  const data = event.data as Record<string, unknown>;
-
-  return (
-    isClaudeTaskNotificationUserEvent(data) ||
-    isToolResultOnlyUserEvent(data) ||
-    data.isCompactSummary === true ||
-    data.isVisibleInTranscriptOnly === true ||
-    isCodexCompactSummaryText(text) ||
-    text === '/compact' ||
-    /^<local-command-stdout>\s*Compacted\s*<\/local-command-stdout>$/i.test(text)
-  );
-}
-
-function isToolResultOnlyUserEvent(data: Record<string, unknown>): boolean {
-  const message = data.message;
-  if (!isRecord(message) || !Array.isArray(message.content) || message.content.length === 0) {
-    return false;
-  }
-
-  return message.content.every((block) => isRecord(block) && block.type === 'tool_result');
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 export function buildAssistantResultTargetMap(

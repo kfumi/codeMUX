@@ -1,4 +1,5 @@
-import { parseAgentEvent, type AgentMessage } from '@/stores/agentStore';
+import { parseAgentEvent } from './timeline/parse';
+import type { AgentMessage } from '@/stores/agentStore';
 
 /**
  * 子智能体时间线的**未提交尾部**投影。

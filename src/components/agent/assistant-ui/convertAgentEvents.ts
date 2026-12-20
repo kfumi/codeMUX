@@ -1,15 +1,17 @@
 import { isEphemeralLiveStreamNarrationEvent, type AgentMessage } from '../../../stores/agentStore';
-import { isCodexCompactSummaryText } from '../../../lib/timeline/agentEventParsing';
-import type { AgentUserMessageLocator, ContentBlock } from '../../../types/agent';
-import type { UserAttachmentPreview } from '../../../types/agentInput';
-import { isHiddenAssistantThreadUserEvent } from './assistantResultTargets';
+import {
+  isCodexCompactSummaryAssistantEvent,
+  isHiddenAssistantThreadUserEvent,
+  visibleEventKinds,
+  type CodeMuxVisibleEventKind,
+} from '../../../lib/timeline/rowVisibility';
 import { buildConversationTurns } from '../../../lib/timeline/turns';
 import { isAskUserQuestionToolName } from '../../../lib/askUserQuestionTools';
+import type { AgentUserMessageLocator, ContentBlock } from '../../../types/agent';
+import type { UserAttachmentPreview } from '../../../types/agentInput';
 import { extractToolResultMedia } from './toolResultMedia';
 
 type CodeMuxAssistantRole = 'user' | 'assistant' | 'system';
-
-type CodeMuxVisibleEventKind = Extract<AgentMessage['kind'], 'additional_directories_unavailable' | 'api_retry' | 'compact' | 'error' | 'native_session_rebuilt' | 'permission_update_deferred' | 'stream_status' | 'session_summary'>;
 
 type PersistedContentBlock = ContentBlock | Record<string, unknown> | null | undefined;
 
@@ -50,12 +52,7 @@ export type CodeMuxAssistantMessage = {
   };
 };
 
-/**
- * 会作为独立系统事件行落地的 kind 白名单（与下方转换分派一一对应）。分段投影
- * （`activityRuns` 的 `rendersNoRow`）以此为「画行 → 切断分段」的判据源，新 kind
- * 落地成行时在这里登记即可，两处不会漂移。
- */
-export const visibleEventKinds = ['additional_directories_unavailable', 'api_retry', 'compact', 'error', 'native_session_rebuilt', 'permission_update_deferred', 'stream_status', 'session_summary'] as const satisfies readonly CodeMuxVisibleEventKind[];
+export { isCodexCompactSummaryAssistantEvent, visibleEventKinds };
 
 export function convertAgentEventsToAssistantMessages(
   events: AgentMessage[],
@@ -423,18 +420,6 @@ function updatePreviousApiRetryMessage(
   previous.metadata.sourceEventIndex = index;
   previous.metadata.sourceEventIndices = [...previous.metadata.sourceEventIndices, index];
   return true;
-}
-
-/** Codex 的 compact 摘要助手事件整个不落地成行（转换分派直接 return）。 */
-export function isCodexCompactSummaryAssistantEvent(
-  event: Extract<AgentMessage, { kind: 'assistant' }>,
-): boolean {
-  return event.data.message.content.some((block) => (
-    isRecord(block)
-    && block.type === 'text'
-    && typeof block.text === 'string'
-    && isCodexCompactSummaryText(block.text)
-  ));
 }
 
 function markFinalAssistantMessages(

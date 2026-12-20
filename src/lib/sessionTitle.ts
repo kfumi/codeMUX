@@ -1,7 +1,7 @@
 import { daemonFacade } from './facades/daemon-facade';
 import { isCodeMuxPersistedTimelineEvent } from './codeMuxProtocol';
 import { mapPersistedClaudeMessage } from './timeline/agentEventParsing';
-import { parseAgentEvent } from '../stores/agentStore';
+import { parseAgentEvent } from './timeline/parse';
 import type { AgentKind } from '../types/session';
 
 export function normalizeSessionTitle(text: string): string {
