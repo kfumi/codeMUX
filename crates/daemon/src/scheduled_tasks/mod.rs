@@ -41,14 +41,7 @@ pub async fn tick_async(daemon: &crate::daemon::DaemonState, now: chrono::DateTi
     let app_state = &daemon.app;
     let companion_state = &daemon.companion;
     let mut changed_task_ids = Vec::new();
-    let turn_active = companion_state
-        .inner
-        .turn_active
-        .lock()
-        .unwrap()
-        .iter()
-        .cloned()
-        .collect::<Vec<_>>();
+    let turn_active = companion_state.active_session_ids();
 
     let (payloads, stale_active_sessions) = {
         let conn = app_state.db.lock().unwrap();

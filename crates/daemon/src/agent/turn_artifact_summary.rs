@@ -1,5 +1,103 @@
 use serde_json::{json, Value};
 use similar::{ChangeTag, TextDiff};
+use std::collections::HashMap;
+
+/// Stateful live tracker mirroring `inject_turn_artifact_summaries` across
+/// incremental sidecar domain events. Emits `session_summary` right before
+/// `turn_finished` unless the turn already carried one, and resets baselines on
+/// `user_message` (not on internal turn finishes within a single send).
+#[derive(Default)]
+pub(crate) struct LiveTurnArtifactTracker {
+    sessions: HashMap<String, LiveSessionArtifactState>,
+}
+
+struct LiveSessionArtifactState {
+    cwd: Option<String>,
+    accumulator: TurnArtifactAccumulator,
+    turn_has_summary: bool,
+}
+
+impl LiveTurnArtifactTracker {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn process_events(
+        &mut self,
+        session_id: &str,
+        events: Vec<Value>,
+        resolve_cwd: impl FnOnce() -> Option<String>,
+    ) -> Vec<Value> {
+        if events.is_empty() || session_id.is_empty() {
+            return events;
+        }
+        let mut resolve_cwd = Some(resolve_cwd);
+        let state = self
+            .sessions
+            .entry(session_id.to_string())
+            .or_insert_with(|| {
+                let cwd = resolve_cwd.take().and_then(|f| f());
+                let initial_cwd = cwd.clone().unwrap_or_else(|| ".".to_string());
+                LiveSessionArtifactState {
+                    cwd,
+                    accumulator: TurnArtifactAccumulator::new(initial_cwd),
+                    turn_has_summary: false,
+                }
+            });
+
+        let mut output = Vec::with_capacity(events.len());
+        for event in events {
+            let event_type = event
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let subtype = event
+                .get("subtype")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+
+            if event_type == "system_event" && subtype == "init" {
+                if let Some(cwd) = event
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|cwd| !cwd.is_empty())
+                {
+                    state.cwd = Some(cwd.to_string());
+                    state.accumulator.set_cwd(cwd.to_string());
+                }
+            } else if state.cwd.is_none() {
+                if let Some(f) = resolve_cwd.take() {
+                    if let Some(cwd) = f().filter(|cwd| !cwd.trim().is_empty()) {
+                        state.cwd = Some(cwd.clone());
+                        state.accumulator.set_cwd(cwd);
+                    }
+                }
+            }
+
+            if event_type == "user_message" {
+                state.accumulator.reset();
+                state.turn_has_summary = false;
+            } else if event_type == "system_event" && subtype == "session_summary" {
+                state.turn_has_summary = true;
+            }
+
+            state.accumulator.observe(&event);
+
+            if event_type == "turn_finished" {
+                if !state.turn_has_summary {
+                    if let Some(mut summary) = state.accumulator.summary(session_id) {
+                        summary["event_id"] = json!(uuid::Uuid::new_v4().to_string());
+                        output.push(summary);
+                    }
+                }
+                state.turn_has_summary = false;
+            }
+            output.push(event);
+        }
+        output
+    }
+}
 
 pub(crate) fn inject_turn_artifact_summaries(events: &mut Vec<Value>) {
     if events.is_empty() {
@@ -126,6 +224,10 @@ impl TurnArtifactAccumulator {
             file_states: std::collections::HashMap::new(),
             dirty: false,
         }
+    }
+
+    fn set_cwd(&mut self, cwd: String) {
+        self.cwd = cwd;
     }
 
     fn observe(&mut self, event: &Value) {
@@ -275,7 +377,10 @@ impl TurnArtifactAccumulator {
                 patch_text,
                 changes,
             } => {
-                if let Some(change_entries) = changes {
+                // Live Codex `file_change` completions may carry authoritative
+                // `changes` on `tool_finished` after an empty `tool_started`.
+                let resolved_changes = extract_patch_changes(event).or(changes);
+                if let Some(change_entries) = resolved_changes {
                     for change in change_entries {
                         if let Some(entry) = diff_from_change(&self.cwd, &change) {
                             let file = read_string(&entry, "file").unwrap_or_default();
@@ -1341,5 +1446,94 @@ mod tests {
                 assert_eq!(produced, expected, "session case `{name}` diverged");
             }
         }
+    }
+
+    #[test]
+    fn live_tracker_emits_summary_before_turn_finished_and_uses_tool_finished_changes() {
+        let mut tracker = super::LiveTurnArtifactTracker::new();
+        let out = tracker.process_events(
+            "s-live",
+            vec![
+                json!({
+                    "type": "tool_started",
+                    "session_id": "s-live",
+                    "tool_use_id": "patch-1",
+                    "name": "apply_patch",
+                    "input": { "changes": [] }
+                }),
+                json!({
+                    "type": "tool_finished",
+                    "session_id": "s-live",
+                    "tool_use_id": "patch-1",
+                    "content": "Patch completed",
+                    "is_error": false,
+                    "changes": [{ "path": "src/a.ts", "kind": "update", "diff": "@@ -1 +1 @@\n-old\n+new\n" }]
+                }),
+                json!({ "type": "turn_finished", "session_id": "s-live", "outcome": "completed" }),
+            ],
+            || Some("/repo".to_string()),
+        );
+        let types: Vec<&str> = out
+            .iter()
+            .filter_map(|e| {
+                e.get("subtype")
+                    .or_else(|| e.get("type"))
+                    .and_then(Value::as_str)
+            })
+            .collect();
+        assert_eq!(
+            types,
+            vec![
+                "tool_started",
+                "tool_finished",
+                "session_summary",
+                "turn_finished"
+            ]
+        );
+        assert!(out[2].get("event_id").and_then(Value::as_str).is_some());
+
+        // Sending a second turn_finished without new mutations must not duplicate summary.
+        let out2 = tracker.process_events(
+            "s-live",
+            vec![
+                json!({ "type": "turn_finished", "session_id": "s-live", "outcome": "completed" }),
+            ],
+            || None,
+        );
+        assert_eq!(out2.len(), 1);
+    }
+
+    #[test]
+    fn live_tracker_skips_synthesis_when_summary_already_present() {
+        let mut tracker = super::LiveTurnArtifactTracker::new();
+        let out = tracker.process_events(
+            "s-dup",
+            vec![
+                json!({
+                    "type": "file_snapshot",
+                    "session_id": "s-dup",
+                    "tool_use_id": "w1",
+                    "file_path": "/repo/a.txt",
+                    "original_content": "a\n",
+                    "is_new": false
+                }),
+                json!({
+                    "type": "tool_started",
+                    "session_id": "s-dup",
+                    "tool_use_id": "w1",
+                    "name": "Write",
+                    "input": { "file_path": "/repo/a.txt", "content": "a\nb\n" }
+                }),
+                json!({ "type": "tool_finished", "session_id": "s-dup", "tool_use_id": "w1", "is_error": false }),
+                json!({ "type": "system_event", "session_id": "s-dup", "subtype": "session_summary", "diffs": [] }),
+                json!({ "type": "turn_finished", "session_id": "s-dup", "outcome": "completed" }),
+            ],
+            || Some("/repo".to_string()),
+        );
+        let summary_count = out
+            .iter()
+            .filter(|e| e.get("subtype").and_then(Value::as_str) == Some("session_summary"))
+            .count();
+        assert_eq!(summary_count, 1);
     }
 }

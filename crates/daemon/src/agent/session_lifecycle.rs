@@ -51,13 +51,9 @@ pub(crate) fn is_imported_session(
     session_id: &str,
 ) -> Result<bool, String> {
     let db = state.db.lock().unwrap();
-    db.query_row(
-        "SELECT origin FROM sessions WHERE id = ?1 LIMIT 1",
-        [session_id],
-        |row| row.get::<_, String>(0),
-    )
-    .map(|origin| origin == "imported")
-    .map_err(|error| error.to_string())
+    operations::get_session_origin(&db, session_id)
+        .map(|origin| origin == "imported")
+        .map_err(|error| error.to_string())
 }
 
 pub(crate) fn reject_read_only_session(
@@ -65,14 +61,9 @@ pub(crate) fn reject_read_only_session(
     session_id: &str,
 ) -> Result<(), String> {
     let db = state.db.lock().unwrap();
-    let is_read_only: i32 = db
-        .query_row(
-            "SELECT is_read_only FROM sessions WHERE id = ?1",
-            [session_id],
-            |row| row.get(0),
-        )
-        .map_err(|error| error.to_string())?;
-    if is_read_only != 0 {
+    let is_read_only =
+        operations::get_session_is_read_only(&db, session_id).map_err(|error| error.to_string())?;
+    if is_read_only {
         return Err("会话为只读，原生会话无法恢复".to_string());
     }
     Ok(())
@@ -167,16 +158,8 @@ fn resolve_active_runtime_config(
     let config = state.config.lock().unwrap();
     let (persisted_provider_id, persisted_model): (Option<String>, Option<String>) = {
         let db = state.db.lock().unwrap();
-        db.query_row(
-            "SELECT provider_id, model FROM sessions WHERE id = ?1 LIMIT 1",
-            [session_id],
-            |row| {
-                let pid: Option<String> = row.get(0)?;
-                let model: Option<String> = row.get(1)?;
-                Ok((pid, model))
-            },
-        )
-        .map_err(|error| format!("无法读取会话供应商快照: {}", error))?
+        operations::get_session_provider_and_model(&db, session_id)
+            .map_err(|error| format!("无法读取会话供应商快照: {}", error))?
     };
     let session_model = persisted_model
         .as_deref()
@@ -584,13 +567,8 @@ async fn handle_agent_session_title_event(
 
     let changed = {
         let db = state.db.lock().unwrap();
-        let session_exists: bool = db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
-                [&title_event.app_session_id],
-                |row| row.get::<_, bool>(0),
-            )
-            .unwrap_or(false);
+        let session_exists =
+            operations::session_exists(&db, &title_event.app_session_id).unwrap_or(false);
         if !session_exists {
             debug!(
                 target: "agent",
@@ -1059,12 +1037,7 @@ async fn handle_agent_session_mapping_event(
 
     let session_exists = {
         let db = state.db.lock().unwrap();
-        db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
-            [&mapping.app_session_id],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(|error| {
+        operations::session_exists(&db, &mapping.app_session_id).map_err(|error| {
             format!(
                 "Failed to verify app session for agent session mapping app_session_id={}: {}",
                 mapping.app_session_id, error
@@ -1121,20 +1094,14 @@ pub(crate) fn resolve_session_cwd(
     fallback: &str,
 ) -> Result<String, String> {
     let db = state.db.lock().map_err(|error| error.to_string())?;
-    let (working_path, origin, imported_cwd, project_id) = db
-        .query_row(
-            "SELECT s.working_path, s.origin, ss.cwd, s.project_id FROM sessions s LEFT JOIN session_sources ss ON ss.app_session_id = s.id WHERE s.id = ?1 LIMIT 1",
-            [session_id],
-            |row| {
-                Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                ))
-            },
-        )
+    let info = operations::get_session_cwd_info(&db, session_id)
         .map_err(|error| format!("无法读取会话工作目录: {}", error))?;
+    let operations::SessionCwdInfo {
+        working_path,
+        origin,
+        imported_cwd,
+        project_id,
+    } = info;
 
     if origin == "imported" {
         if let Some(imported_cwd) = imported_cwd.filter(|value| !value.trim().is_empty()) {
@@ -1175,18 +1142,9 @@ pub(crate) fn resolve_additional_directories(
     cwd: &str,
 ) -> Result<(Vec<String>, Vec<String>), String> {
     let db = state.db.lock().map_err(|error| error.to_string())?;
-    let (project_id, directory_scope) = db
-        .query_row(
-            "SELECT project_id, directory_scope FROM sessions WHERE id = ?1 LIMIT 1",
-            [session_id],
-            |row| {
-                Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                ))
-            },
-        )
-        .map_err(|error| format!("无法读取会话目录范围: {}", error))?;
+    let (project_id, directory_scope) =
+        operations::get_session_directory_scope_info(&db, session_id)
+            .map_err(|error| format!("无法读取会话目录范围: {}", error))?;
 
     let candidates: Vec<String> = match directory_scope.filter(|value| !value.trim().is_empty()) {
         Some(scope) => serde_json::from_str::<Vec<String>>(&scope)
@@ -1201,12 +1159,12 @@ pub(crate) fn resolve_additional_directories(
         },
     };
 
-    let cwd_key = directory_scope_key(cwd);
+    let cwd_key = operations::project_root_key(cwd);
     let mut additional = Vec::new();
     let mut unavailable = Vec::new();
     let mut seen = HashSet::new();
     for path in candidates {
-        let key = directory_scope_key(&path);
+        let key = operations::project_root_key(&path);
         if key.is_empty() || key == cwd_key || !seen.insert(key) {
             continue;
         }
@@ -1219,16 +1177,6 @@ pub(crate) fn resolve_additional_directories(
     Ok((additional, unavailable))
 }
 
-fn directory_scope_key(path: &str) -> String {
-    let unified = path.trim().replace('\\', "/");
-    let unified = unified.trim_end_matches('/');
-    if cfg!(windows) {
-        unified.to_lowercase()
-    } else {
-        unified.to_string()
-    }
-}
-
 /// 项目 Skill 的扫描目录恒为主根：附加目录与 worktree cwd 都不贡献项目配置，
 /// 预热与 ensure 必须用同一个键，否则缓存永远命中不了。
 fn resolve_skill_cwd(
@@ -1238,12 +1186,7 @@ fn resolve_skill_cwd(
 ) -> Result<String, String> {
     let resolved = resolve_session_cwd(state, session_id, cwd)?;
     let db = state.db.lock().map_err(|error| error.to_string())?;
-    let project_id: Option<String> = db
-        .query_row(
-            "SELECT project_id FROM sessions WHERE id = ?1 LIMIT 1",
-            [session_id],
-            |row| row.get(0),
-        )
+    let project_id = operations::get_session_project_id(&db, session_id)
         .map_err(|error| format!("无法读取会话所属项目: {}", error))?;
     if let Some(project_id) = project_id {
         if let Some(primary_root) = operations::get_primary_root(&db, &project_id)
@@ -1327,12 +1270,8 @@ pub(crate) fn build_ensure_session_command(
 
     let session_origin = {
         let db = state.db.lock().unwrap();
-        db.query_row(
-            "SELECT origin FROM sessions WHERE id = ?1 LIMIT 1",
-            [session_id],
-            |row| row.get::<_, String>(0),
-        )
-        .map_err(|error| format!("无法读取会话来源信息: {}", error))?
+        operations::get_session_origin(&db, session_id)
+            .map_err(|error| format!("无法读取会话来源信息: {}", error))?
     };
     if session_origin == "imported" {
         cmd["resumeOnly"] = serde_json::Value::Bool(true);
@@ -1402,22 +1341,14 @@ pub(crate) fn build_ensure_session_command(
     }
     let permission_snapshot = {
         let db = state.db.lock().unwrap();
-        db.query_row(
-            "SELECT permission_config, plan_mode FROM sessions WHERE id = ?1 LIMIT 1",
-            [session_id],
-            |row| {
-                Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                ))
-            },
-        )
-        .map_err(|error| {
-            format!(
-                "Failed to load session permissions for session_id={}: {}",
-                session_id, error
-            )
-        })?
+        operations::get_session_permissions_row(&db, session_id)
+            .map(|(_, permission_config, plan_mode)| (permission_config, plan_mode))
+            .map_err(|error| {
+                format!(
+                    "Failed to load session permissions for session_id={}: {}",
+                    session_id, error
+                )
+            })?
     };
     let (permission_config, plan_mode) = permission_snapshot;
     let permission_config =
@@ -1460,18 +1391,14 @@ pub(crate) fn build_ensure_session_command(
             // 项目 Skill 扫描只服务主根：附加目录不贡献项目配置（ADR 0020）。
             let project_root = {
                 let db = state.db.lock().unwrap();
-                db.query_row(
-                    "SELECT project_id FROM sessions WHERE id = ?1 LIMIT 1",
-                    [session_id],
-                    |row| row.get::<_, Option<String>>(0),
-                )
-                .ok()
-                .flatten()
-                .and_then(|project_id| {
-                    operations::get_primary_root(&db, &project_id)
-                        .ok()
-                        .flatten()
-                })
+                operations::get_session_project_id(&db, session_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|project_id| {
+                        operations::get_primary_root(&db, &project_id)
+                            .ok()
+                            .flatten()
+                    })
             }
             .unwrap_or_else(|| cwd.clone());
             let project_skills = crate::skills::project::cached_project_skills(
@@ -1631,18 +1558,8 @@ fn build_update_permissions_command(
 ) -> Result<serde_json::Value, String> {
     let (agent_kind, permission_config, plan_mode) = {
         let db = state.db.lock().unwrap();
-        db.query_row(
-            "SELECT agent_kind, permission_config, plan_mode FROM sessions WHERE id = ?1 LIMIT 1",
-            [session_id],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                ))
-            },
-        )
-        .map_err(|error| error.to_string())?
+        operations::get_session_permissions_row(&db, session_id)
+            .map_err(|error| error.to_string())?
     };
 
     let permission_config =
@@ -1729,28 +1646,30 @@ pub async fn interrupt_agent_session_for_companion(
     .await
 }
 
-pub async fn ensure_agent_session_for_companion(
-    daemon: &DaemonState,
+#[allow(clippy::too_many_arguments)]
+async fn prepare_and_ensure_sidecar_session(
+    state: Arc<crate::AppState>,
+    agent_state: Arc<AgentState>,
+    companion_state: Arc<crate::companion::CompanionState>,
+    roots: crate::paths::PathRoots,
     session_id: &str,
     cwd: String,
+    sink: Arc<dyn super::sidecar_events::SidecarEventSink>,
     reasoning_effort: Option<String>,
+    replace_event_channel: bool,
 ) -> Result<(), String> {
-    let state = &daemon.app;
-    let agent_state = &daemon.agent;
-    reject_read_only_session(state, session_id)?;
-    let lifecycle_lock = session_lifecycle_lock(agent_state, session_id).await;
-    let _lifecycle_guard = lifecycle_lock.lock().await;
-    let agent_kind = resolve_session_agent_kind(state, session_id)?;
-    let runtime_config = resolve_active_runtime_config(state, session_id)?;
+    let perf_started = std::time::Instant::now();
+    let agent_kind = resolve_session_agent_kind(&state, session_id)?;
+    let runtime_config = resolve_active_runtime_config(&state, session_id)?;
     let runtime_generation = if agent_kind == "opencode" {
-        Some(opencode_runtime_generation(agent_state, session_id).await)
+        Some(opencode_runtime_generation(&agent_state, session_id).await)
     } else {
         None
     };
-    let skill_cwd = resolve_skill_cwd(state, session_id, &cwd)?;
+    let skill_cwd = resolve_skill_cwd(&state, session_id, &cwd)?;
     preload_project_skills(skill_cwd, &agent_kind).await?;
     let ensure_cmd = build_ensure_session_command(
-        state,
+        &state,
         session_id,
         &agent_kind,
         cwd,
@@ -1764,18 +1683,52 @@ pub async fn ensure_agent_session_for_companion(
         runtime_config.timeouts,
         runtime_config.model_limits,
     )?;
-    let sink = super::sidecar_events::null_sink();
+    log::info!(
+        target: "perf",
+        "[perf] cold prep (agent kind/config/skills/ensure cmd) elapsed_ms={} session_id={}",
+        perf_started.elapsed().as_millis(),
+        session_id
+    );
     ensure_sidecar_for_session(
+        state,
+        agent_state.clone(),
+        companion_state,
+        roots,
+        session_id,
+        sink,
+        replace_event_channel,
+    )
+    .await?;
+    log::info!(
+        target: "perf",
+        "[perf] ensure_sidecar done (incl. spawn+ready when cold) elapsed_ms={} session_id={}",
+        perf_started.elapsed().as_millis(),
+        session_id
+    );
+    send_command_to_session(&agent_state, session_id, ensure_cmd).await
+}
+
+pub async fn ensure_agent_session_for_companion(
+    daemon: &DaemonState,
+    session_id: &str,
+    cwd: String,
+    reasoning_effort: Option<String>,
+) -> Result<(), String> {
+    reject_read_only_session(&daemon.app, session_id)?;
+    let lifecycle_lock = session_lifecycle_lock(&daemon.agent, session_id).await;
+    let _lifecycle_guard = lifecycle_lock.lock().await;
+    prepare_and_ensure_sidecar_session(
         daemon.app.clone(),
         daemon.agent.clone(),
         daemon.companion.clone(),
         daemon.roots.clone(),
         session_id,
-        sink,
+        cwd,
+        super::sidecar_events::null_sink(),
+        reasoning_effort,
         false,
     )
-    .await?;
-    send_command_to_session(agent_state, session_id, ensure_cmd).await
+    .await
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -1882,14 +1835,11 @@ pub fn get_agent_session_info_for_companion(
     let agent_session_id = get_agent_session_id(state, &app_session_id, agent_kind)?;
     if agent_session_id.is_none() {
         let db = state.db.lock().unwrap();
-        let source = db
-            .query_row(
-                "SELECT agent_session_id, source_locator FROM session_sources WHERE app_session_id = ?1 AND agent_kind = ?2 LIMIT 1",
-                rusqlite::params![app_session_id, agent_kind.as_str()],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .ok();
-        if let Some((agent_session_id, source_locator)) = source {
+        if let Some((agent_session_id, source_locator)) =
+            operations::get_session_source_locator(&db, &app_session_id, agent_kind)
+                .ok()
+                .flatten()
+        {
             return Ok(AgentSessionInfo {
                 agent_session_id: Some(agent_session_id),
                 message_path: Some(source_locator),
@@ -1941,49 +1891,20 @@ pub async fn start_agent_session_core(
     crate::log_ctx::with_ctx(ctx, || async {
         crate::log_ctx!(info, target: "agent", "Starting agent session wrapper");
         let perf_started = std::time::Instant::now();
-
         let lifecycle_lock = session_lifecycle_lock(&agent_state, &session_id).await;
         let _lifecycle_guard = lifecycle_lock.lock().await;
-        let agent_kind = resolve_session_agent_kind(&state, &session_id)?;
-        let runtime_config = resolve_active_runtime_config(&state, &session_id)?;
-        let runtime_generation = if agent_kind == "opencode" {
-            Some(opencode_runtime_generation(&agent_state, &session_id).await)
-        } else {
-            None
-        };
-        let skill_cwd = resolve_skill_cwd(&state, &session_id, &cwd)?;
-        preload_project_skills(skill_cwd, &agent_kind).await?;
-
-        let ensure_cmd = build_ensure_session_command(
-            &state,
-            &session_id,
-            &agent_kind,
-            cwd,
-            runtime_config.api_key,
-            runtime_config.base_url,
-            runtime_config.model,
-            reasoning_effort,
-            runtime_config.provider,
-            runtime_config.credential_source,
-            runtime_generation,
-            runtime_config.timeouts,
-            runtime_config.model_limits,
-        )?;
-        log::info!(target: "perf", "[perf] cold prep (agent kind/config/skills/ensure cmd) elapsed_ms={} session_id={}", perf_started.elapsed().as_millis(), session_id);
-
-        ensure_sidecar_for_session(
+        prepare_and_ensure_sidecar_session(
             state,
             agent_state.clone(),
             companion_state,
             roots,
             &session_id,
+            cwd,
             sink,
+            reasoning_effort,
             replace_event_channel,
         )
         .await?;
-        log::info!(target: "perf", "[perf] ensure_sidecar done (incl. spawn+ready when cold) elapsed_ms={} session_id={}", perf_started.elapsed().as_millis(), session_id);
-
-        send_command_to_session(&agent_state, &session_id, ensure_cmd).await?;
 
         let mut input_cmd =
             OpenCodeCommands::send_input_command(&session_id, prompt, display_content.as_deref());

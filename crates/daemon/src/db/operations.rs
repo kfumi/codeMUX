@@ -1280,6 +1280,130 @@ pub fn delete_agent_session_mapping(
     Ok(())
 }
 
+#[derive(Debug, Clone)]
+pub struct SessionCwdInfo {
+    pub working_path: Option<String>,
+    pub origin: String,
+    pub imported_cwd: Option<String>,
+    pub project_id: Option<String>,
+}
+
+pub fn session_exists(conn: &Connection, session_id: &str) -> Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+        params![session_id],
+        |row| row.get::<_, bool>(0),
+    )
+}
+
+pub fn get_session_working_path(conn: &Connection, session_id: &str) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT working_path FROM sessions WHERE id = ?1 LIMIT 1",
+        params![session_id],
+        |row| row.get::<_, Option<String>>(0),
+    )
+}
+
+pub fn get_session_is_read_only(conn: &Connection, session_id: &str) -> Result<bool> {
+    conn.query_row(
+        "SELECT is_read_only FROM sessions WHERE id = ?1 LIMIT 1",
+        params![session_id],
+        |row| row.get::<_, i32>(0),
+    )
+    .map(|flag| flag != 0)
+}
+
+pub fn get_session_origin(conn: &Connection, session_id: &str) -> Result<String> {
+    conn.query_row(
+        "SELECT origin FROM sessions WHERE id = ?1 LIMIT 1",
+        params![session_id],
+        |row| row.get::<_, String>(0),
+    )
+}
+
+pub fn get_session_agent_kind_name(conn: &Connection, session_id: &str) -> Result<String> {
+    conn.query_row(
+        "SELECT agent_kind FROM sessions WHERE id = ?1 LIMIT 1",
+        params![session_id],
+        |row| row.get::<_, String>(0),
+    )
+}
+
+pub fn get_session_project_id(conn: &Connection, session_id: &str) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT project_id FROM sessions WHERE id = ?1 LIMIT 1",
+        params![session_id],
+        |row| row.get::<_, Option<String>>(0),
+    )
+}
+
+pub fn get_session_provider_and_model(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<(Option<String>, Option<String>)> {
+    conn.query_row(
+        "SELECT provider_id, model FROM sessions WHERE id = ?1 LIMIT 1",
+        params![session_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+}
+
+pub fn get_session_cwd_info(conn: &Connection, session_id: &str) -> Result<SessionCwdInfo> {
+    conn.query_row(
+        "SELECT s.working_path, s.origin, ss.cwd, s.project_id \
+         FROM sessions s LEFT JOIN session_sources ss ON ss.app_session_id = s.id \
+         WHERE s.id = ?1 LIMIT 1",
+        params![session_id],
+        |row| {
+            Ok(SessionCwdInfo {
+                working_path: row.get(0)?,
+                origin: row.get(1)?,
+                imported_cwd: row.get(2)?,
+                project_id: row.get(3)?,
+            })
+        },
+    )
+}
+
+pub fn get_session_directory_scope_info(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<(Option<String>, Option<String>)> {
+    conn.query_row(
+        "SELECT project_id, directory_scope FROM sessions WHERE id = ?1 LIMIT 1",
+        params![session_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+}
+
+pub fn get_session_permissions_row(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<(String, Option<String>, Option<String>)> {
+    conn.query_row(
+        "SELECT agent_kind, permission_config, plan_mode FROM sessions WHERE id = ?1 LIMIT 1",
+        params![session_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+}
+
+pub fn get_session_source_locator(
+    conn: &Connection,
+    app_session_id: &str,
+    agent_kind: AgentKind,
+) -> Result<Option<(String, String)>> {
+    match conn.query_row(
+        "SELECT agent_session_id, source_locator FROM session_sources \
+         WHERE app_session_id = ?1 AND agent_kind = ?2 LIMIT 1",
+        params![app_session_id, agent_kind.as_str()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ) {
+        Ok(pair) => Ok(Some(pair)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
 pub fn delete_session(conn: &Connection, session_id: &str) -> Result<()> {
     conn.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
     Ok(())

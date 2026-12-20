@@ -422,16 +422,7 @@ async fn a_normally_finished_turn_is_not_reconciled_twice() {
         SESSION,
     );
 
-    let pending = fixture
-        .daemon
-        .companion
-        .inner
-        .message_queues
-        .lock()
-        .unwrap()
-        .get(SESSION)
-        .map(std::collections::VecDeque::len)
-        .unwrap_or(0);
+    let pending = fixture.daemon.companion.queued_message_count(SESSION);
     assert_eq!(
         pending, 1,
         "已收过尾的回合不该再被对账碰队列(会重复派发用户消息)"

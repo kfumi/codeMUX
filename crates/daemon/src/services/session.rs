@@ -186,20 +186,7 @@ pub async fn update_session_permissions_impl(
         permission_config.as_ref().map(|value| !value.is_empty()).unwrap_or(false),
         plan_mode.as_deref().unwrap_or("unchanged")
     );
-    if state
-        .db
-        .lock()
-        .unwrap()
-        .query_row(
-            "SELECT is_read_only FROM sessions WHERE id = ?1",
-            [&session_id],
-            |row| row.get::<_, i32>(0),
-        )
-        .unwrap_or(0)
-        != 0
-    {
-        return Err("会话为只读，原生会话无法恢复".to_string());
-    }
+    crate::agent::session_lifecycle::reject_read_only_session(state, &session_id)?;
     {
         let db = state.db.lock().unwrap();
         operations::update_session_permissions(

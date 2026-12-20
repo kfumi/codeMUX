@@ -13,15 +13,8 @@ pub fn session_runtime_kind_name(
     db: &rusqlite::Connection,
     session_id: &str,
 ) -> Result<String, String> {
-    let agent_kind: String = db
-        .query_row(
-            "SELECT agent_kind FROM sessions WHERE id = ?1",
-            rusqlite::params![session_id],
-            |row| row.get(0),
-        )
-        .map_err(|e| format!("Session not found {}: {}", session_id, e))?;
-
-    Ok(agent_kind)
+    crate::db::operations::get_session_agent_kind_name(db, session_id)
+        .map_err(|e| format!("Session not found {}: {}", session_id, e))
 }
 
 #[cfg(test)]

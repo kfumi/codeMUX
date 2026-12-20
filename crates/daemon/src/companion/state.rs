@@ -26,6 +26,137 @@ pub struct QueuedCompanionMessage {
     pub input_payload: Option<serde_json::Value>,
 }
 
+/// Encapsulates per-session turn lifecycle, monotonic turn epochs, message
+/// queues, running subagents, and continuation-wait bookkeeping behind one
+/// lock-ordered interface so `CompanionInner` doesn't expose 5 raw maps.
+pub(crate) struct TurnCoordinator {
+    turn_active: Mutex<HashSet<String>>,
+    turn_epoch: Mutex<HashMap<String, u64>>,
+    message_queues: Mutex<HashMap<String, VecDeque<QueuedCompanionMessage>>>,
+    running_subagents: Mutex<HashMap<String, HashSet<String>>>,
+    continuation_pending: Mutex<HashMap<String, std::time::Instant>>,
+}
+
+impl TurnCoordinator {
+    fn new() -> Self {
+        Self {
+            turn_active: Mutex::new(HashSet::new()),
+            turn_epoch: Mutex::new(HashMap::new()),
+            message_queues: Mutex::new(HashMap::new()),
+            running_subagents: Mutex::new(HashMap::new()),
+            continuation_pending: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn mark_active(&self, session_id: &str) -> (bool, u64) {
+        let inserted = self
+            .turn_active
+            .lock()
+            .unwrap()
+            .insert(session_id.to_string());
+        let epoch = {
+            let mut epochs = self.turn_epoch.lock().unwrap();
+            let epoch = epochs.entry(session_id.to_string()).or_insert(0);
+            *epoch += 1;
+            *epoch
+        };
+        (inserted, epoch)
+    }
+
+    fn epoch(&self, session_id: &str) -> Option<u64> {
+        self.turn_epoch.lock().unwrap().get(session_id).copied()
+    }
+
+    fn is_active(&self, session_id: &str) -> bool {
+        self.turn_active.lock().unwrap().contains(session_id)
+    }
+
+    fn active_session_ids(&self) -> Vec<String> {
+        self.turn_active.lock().unwrap().iter().cloned().collect()
+    }
+
+    fn live_turns_with_epochs(&self) -> HashSet<(String, u64)> {
+        let turn_active = self.turn_active.lock().unwrap();
+        let turn_epoch = self.turn_epoch.lock().unwrap();
+        turn_active
+            .iter()
+            .filter_map(|session_id| {
+                turn_epoch
+                    .get(session_id)
+                    .map(|epoch| (session_id.clone(), *epoch))
+            })
+            .collect()
+    }
+
+    fn enqueue(&self, session_id: &str, message: QueuedCompanionMessage) {
+        self.message_queues
+            .lock()
+            .unwrap()
+            .entry(session_id.to_string())
+            .or_default()
+            .push_back(message);
+    }
+
+    fn queued_count(&self, session_id: &str) -> usize {
+        self.message_queues
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .map(VecDeque::len)
+            .unwrap_or(0)
+    }
+
+    fn finish(&self, session_id: &str) -> (bool, Vec<QueuedCompanionMessage>) {
+        let removed = self.turn_active.lock().unwrap().remove(session_id);
+        self.clear_continuation_pending(session_id);
+        let queued = self
+            .message_queues
+            .lock()
+            .unwrap()
+            .remove(session_id)
+            .map(|queue| queue.into_iter().collect())
+            .unwrap_or_default();
+        (removed, queued)
+    }
+
+    fn apply_subagent_upsert(&self, session_id: &str, subagent_id: &str, status: &str) {
+        const TERMINAL: [&str; 3] = ["completed", "failed", "canceled"];
+        let mut running = self.running_subagents.lock().unwrap();
+        let session_running = running.entry(session_id.to_string()).or_default();
+        if TERMINAL.contains(&status) {
+            let was_running = session_running.remove(subagent_id);
+            if session_running.is_empty() {
+                running.remove(session_id);
+                drop(running);
+                if was_running && status == "completed" {
+                    self.continuation_pending
+                        .lock()
+                        .unwrap()
+                        .insert(session_id.to_string(), std::time::Instant::now());
+                }
+            }
+        } else {
+            session_running.insert(subagent_id.to_string());
+            self.continuation_pending.lock().unwrap().remove(session_id);
+        }
+    }
+
+    fn clear_continuation_pending(&self, session_id: &str) {
+        self.continuation_pending.lock().unwrap().remove(session_id);
+    }
+
+    fn is_continuation_pending(&self, session_id: &str) -> bool {
+        const CONTINUATION_BUSY_WINDOW_SECS: u64 = 120;
+        self.continuation_pending
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .is_some_and(|armed_at| {
+                armed_at.elapsed() < std::time::Duration::from_secs(CONTINUATION_BUSY_WINDOW_SECS)
+            })
+    }
+}
+
 pub struct CompanionInner {
     pub event_tx: broadcast::Sender<CompanionBroadcastEvent>,
     pub pairing_codes: Mutex<HashMap<String, PairingCodeEntry>>,
@@ -41,19 +172,7 @@ pub struct CompanionInner {
     /// 仍然匹配时才清运行标志 —— 否则「开/关移动伴侣」触发重启时,正在
     /// 退出的旧任务会把新监听器的状态抹成「未运行」。
     pub server_generation: AtomicU64,
-    pub turn_active: Mutex<HashSet<String>>,
-    /// 每会话回合代次:`mark_turn_active` 自增并返回,供「派发 ack 看门狗」
-    /// 区分自己武装的那一轮与之后的新回合。只增不清(否则清零后新回合的
-    /// 代次会撞上旧看门狗武装的代次)。
-    pub turn_epoch: Mutex<HashMap<String, u64>>,
-    pub message_queues: Mutex<HashMap<String, VecDeque<QueuedCompanionMessage>>>,
-    /// Subagent ids currently believed running per session, maintained from
-    /// `subagent_upsert` broadcasts. Only used to arm the continuation wait.
-    pub running_subagents: Mutex<HashMap<String, HashSet<String>>>,
-    /// Sessions whose background subagents all went terminal and the parent's
-    /// summary turn has not settled yet. Armed with a timestamp; the busy
-    /// window expires so a lost summary turn can never stall the queue.
-    pub continuation_pending: Mutex<HashMap<String, std::time::Instant>>,
+    pub(crate) turns: TurnCoordinator,
     pub relay_controller: tokio::sync::Mutex<Option<RelayTransportController>>,
     pub relay_state: RelayTransportState,
     pub e2ee_public_key_b64: RwLock<Option<String>>,
@@ -123,11 +242,7 @@ impl CompanionInner {
             loopback_running: AtomicBool::new(false),
             lan_exposed: AtomicBool::new(false),
             server_generation: AtomicU64::new(0),
-            turn_active: Mutex::new(HashSet::new()),
-            turn_epoch: Mutex::new(HashMap::new()),
-            message_queues: Mutex::new(HashMap::new()),
-            running_subagents: Mutex::new(HashMap::new()),
-            continuation_pending: Mutex::new(HashMap::new()),
+            turns: TurnCoordinator::new(),
             relay_controller: tokio::sync::Mutex::new(None),
             relay_state: RelayTransportState::new(),
             e2ee_public_key_b64: RwLock::new(None),
@@ -297,23 +412,10 @@ impl CompanionState {
     }
 
     pub fn mark_turn_active(&self, session_id: &str) -> u64 {
-        let inserted = self
-            .inner
-            .turn_active
-            .lock()
-            .unwrap()
-            .insert(session_id.to_string());
+        let (inserted, epoch) = self.inner.turns.mark_active(session_id);
         if inserted {
             self.broadcast_turn_state(session_id, true);
         }
-        let epoch = {
-            // 作用域收紧:别把回合代次锁带出这个块(活动表的加锁顺序见
-            // [`Self::computer_use_snapshot`])。
-            let mut epochs = self.inner.turn_epoch.lock().unwrap();
-            let epoch = epochs.entry(session_id.to_string()).or_insert(0);
-            *epoch += 1;
-            *epoch
-        };
         // 新回合不继承上一回合的桌面活动(工单 01):代次前移就是重新开始计时,再拿
         // 上一回合的标记支撑提示条与 Esc 没有意义。
         self.inner.computer_use_activity.clear(session_id);
@@ -323,16 +425,19 @@ impl CompanionState {
 
     /// 当前回合代次;回合从未开始过(或本会话从未 mark)时为 None。
     pub fn turn_epoch(&self, session_id: &str) -> Option<u64> {
-        self.inner
-            .turn_epoch
-            .lock()
-            .unwrap()
-            .get(session_id)
-            .copied()
+        self.inner.turns.epoch(session_id)
     }
 
     pub fn is_turn_active(&self, session_id: &str) -> bool {
-        self.inner.turn_active.lock().unwrap().contains(session_id)
+        self.inner.turns.is_active(session_id)
+    }
+
+    pub fn queued_message_count(&self, session_id: &str) -> usize {
+        self.inner.turns.queued_count(session_id)
+    }
+
+    pub fn active_session_ids(&self) -> Vec<String> {
+        self.inner.turns.active_session_ids()
     }
 
     /// 活动快照:只保留「回合还在跑 + 代次没前移」的标记(工单 01)。
@@ -340,18 +445,7 @@ impl CompanionState {
     /// 先把回合真值抄成一份集合,再交给活动表过滤 —— 不持着活动表的锁去问回合状态。
     /// 两边加锁顺序必须一致:错了就会和 [`Self::mark_turn_active`] 构成 AB-BA 死锁。
     pub fn computer_use_snapshot(&self) -> crate::computer_use::activity::ActivitySnapshot {
-        let live: HashSet<(String, u64)> = {
-            let turn_active = self.inner.turn_active.lock().unwrap();
-            let turn_epoch = self.inner.turn_epoch.lock().unwrap();
-            turn_active
-                .iter()
-                .filter_map(|session_id| {
-                    turn_epoch
-                        .get(session_id)
-                        .map(|epoch| (session_id.clone(), *epoch))
-                })
-                .collect()
-        };
+        let live = self.inner.turns.live_turns_with_epochs();
         self.inner
             .computer_use_activity
             .snapshot_where(|session_id, epoch| live.contains(&(session_id.to_string(), epoch)))
@@ -469,32 +563,24 @@ impl CompanionState {
         prompt: String,
         input_payload: Option<serde_json::Value>,
     ) {
-        let mut queues = self.inner.message_queues.lock().unwrap();
-        queues
-            .entry(session_id.to_string())
-            .or_default()
-            .push_back(QueuedCompanionMessage {
+        self.inner.turns.enqueue(
+            session_id,
+            QueuedCompanionMessage {
                 prompt,
                 input_payload,
-            });
+            },
+        );
     }
 
     pub fn finish_turn(&self, session_id: &str) -> Vec<QueuedCompanionMessage> {
-        let removed = self.inner.turn_active.lock().unwrap().remove(session_id);
+        let (removed, queued) = self.inner.turns.finish(session_id);
         if removed {
             self.broadcast_turn_state(session_id, false);
         }
-        self.clear_continuation_pending(session_id);
         // 回合结束(或被用户打断)即解除活动(工单 01):提示条与 Esc 跟着这一条走。
         self.inner.computer_use_activity.clear(session_id);
         self.publish_computer_use_activity_if_changed();
-        self.inner
-            .message_queues
-            .lock()
-            .unwrap()
-            .remove(session_id)
-            .map(|queue| queue.into_iter().collect())
-            .unwrap_or_default()
+        queued
     }
 
     /// Track live subagent liveness from `subagent_upsert` broadcasts and arm
@@ -502,55 +588,20 @@ impl CompanionState {
     /// parent is about to be woken for its summary turn, so the session is not
     /// settled even though no child is running anymore.
     pub fn apply_subagent_upsert(&self, session_id: &str, subagent_id: &str, status: &str) {
-        const TERMINAL: [&str; 3] = ["completed", "failed", "canceled"];
-        let mut running = self.inner.running_subagents.lock().unwrap();
-        let session_running = running.entry(session_id.to_string()).or_default();
-        if TERMINAL.contains(&status) {
-            let was_running = session_running.remove(subagent_id);
-            if session_running.is_empty() {
-                running.remove(session_id);
-                drop(running);
-                if was_running && status == "completed" {
-                    // 只有正常完成才等待汇总回合;失败/取消(用户停止、子智能体
-                    // 挂掉)不会有汇总,继续算忙只会卡住队列。
-                    self.inner
-                        .continuation_pending
-                        .lock()
-                        .unwrap()
-                        .insert(session_id.to_string(), std::time::Instant::now());
-                }
-            }
-        } else {
-            session_running.insert(subagent_id.to_string());
-            self.inner
-                .continuation_pending
-                .lock()
-                .unwrap()
-                .remove(session_id);
-        }
+        self.inner
+            .turns
+            .apply_subagent_upsert(session_id, subagent_id, status);
     }
 
     pub fn clear_continuation_pending(&self, session_id: &str) {
-        self.inner
-            .continuation_pending
-            .lock()
-            .unwrap()
-            .remove(session_id);
+        self.inner.turns.clear_continuation_pending(session_id);
     }
 
     /// True while the session's async flow is unsettled: a summary-turn wait
     /// armed within [`CONTINUATION_BUSY_WINDOW_SECS`]. A stale wait expires so
     /// a lost summary turn can never stall sends forever.
     pub fn is_continuation_pending(&self, session_id: &str) -> bool {
-        const CONTINUATION_BUSY_WINDOW_SECS: u64 = 120;
-        self.inner
-            .continuation_pending
-            .lock()
-            .unwrap()
-            .get(session_id)
-            .is_some_and(|armed_at| {
-                armed_at.elapsed() < std::time::Duration::from_secs(CONTINUATION_BUSY_WINDOW_SECS)
-            })
+        self.inner.turns.is_continuation_pending(session_id)
     }
 
     pub async fn set_daemon_error(&self, error: Option<String>) {
@@ -912,7 +963,7 @@ mod tests {
         // Backdate past the busy window: the wait must expire on its own so a
         // lost summary turn can never stall sends forever.
         {
-            let mut pending = state.inner.continuation_pending.lock().unwrap();
+            let mut pending = state.inner.turns.continuation_pending.lock().unwrap();
             pending.insert(
                 "session-1".to_string(),
                 std::time::Instant::now() - std::time::Duration::from_secs(3600),

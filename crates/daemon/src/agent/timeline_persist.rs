@@ -1,7 +1,15 @@
+use std::sync::{Mutex, OnceLock};
+
 use log::warn;
 use serde_json::{json, Value};
 
+use crate::agent::turn_artifact_summary::LiveTurnArtifactTracker;
 use crate::db::operations;
+
+fn live_artifact_tracker() -> &'static Mutex<LiveTurnArtifactTracker> {
+    static TRACKER: OnceLock<Mutex<LiveTurnArtifactTracker>> = OnceLock::new();
+    TRACKER.get_or_init(|| Mutex::new(LiveTurnArtifactTracker::new()))
+}
 
 const CODE_MUX_DOMAIN_EVENT_TYPES: &[&str] = &[
     "content_started",
@@ -29,7 +37,7 @@ const CODE_MUX_DOMAIN_EVENT_TYPES: &[&str] = &[
 /// imports), so reload renders from full content and the timeline stays
 /// message-sized. Streaming deltas without their start/stop markers would also
 /// leave empty blocks behind on reload.
-const LIVE_STREAMING_EVENT_TYPES: &[&str] = &[
+pub(crate) const LIVE_STREAMING_EVENT_TYPES: &[&str] = &[
     "text_delta",
     "reasoning_delta",
     "tool_input_delta",
@@ -171,14 +179,23 @@ fn sidecar_session_id(event: &Value) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-fn persist_and_stamp(
-    state: &crate::AppState,
-    session_id: &str,
-    mut events: Vec<Value>,
-) -> Vec<Value> {
+fn persist_and_stamp(state: &crate::AppState, session_id: &str, events: Vec<Value>) -> Vec<Value> {
     if events.is_empty() {
         return events;
     }
+
+    let mut events = {
+        let mut tracker = live_artifact_tracker()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        tracker.process_events(session_id, events, || {
+            let db = state.db.lock().ok()?;
+            operations::get_session_working_path(&db, session_id)
+                .ok()
+                .flatten()
+                .filter(|cwd| !cwd.trim().is_empty())
+        })
+    };
 
     let candidates: Vec<(usize, Value)> = events
         .iter()
@@ -435,5 +452,81 @@ mod tests {
         frames.extend(coalescer.flush());
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0]["event"]["text"], serde_json::json!("ab"));
+    }
+
+    #[test]
+    fn synthesizes_and_stamps_live_session_summary_before_turn_finished() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::schema::initialize_database(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, title, agent_kind, mode, working_path, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params!["session-live-summary", "Live", "claude_code", "agent", "/repo", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"],
+        )
+        .unwrap();
+        let state = crate::AppState {
+            db: std::sync::Mutex::new(conn),
+            config: std::sync::Mutex::new(crate::config::types::AppConfig::default()),
+            app_data_dir: std::path::PathBuf::new(),
+            runtime_resolver: crate::runtime::RuntimeResolver::new(std::path::PathBuf::new()),
+        };
+
+        let batch = serde_json::json!({
+            "type": "codemux_event_batch",
+            "session_id": "session-live-summary",
+            "events": [
+                {
+                    "type": "file_snapshot",
+                    "session_id": "session-live-summary",
+                    "event_id": "snap-1",
+                    "tool_use_id": "write-1",
+                    "file_path": "/repo/demo.ts",
+                    "original_content": "export const a = 1;\n",
+                    "is_new": false
+                },
+                {
+                    "type": "tool_started",
+                    "session_id": "session-live-summary",
+                    "event_id": "ts-1",
+                    "tool_use_id": "write-1",
+                    "name": "Write",
+                    "input": { "file_path": "/repo/demo.ts", "content": "export const a = 2;\n" }
+                },
+                {
+                    "type": "tool_finished",
+                    "session_id": "session-live-summary",
+                    "event_id": "tf-1",
+                    "tool_use_id": "write-1",
+                    "content": "ok",
+                    "is_error": false
+                },
+                {
+                    "type": "turn_finished",
+                    "session_id": "session-live-summary",
+                    "event_id": "turn-1",
+                    "outcome": "completed"
+                }
+            ]
+        })
+        .to_string();
+
+        let broadcast = super::handle_sidecar_timeline_event(&state, &batch);
+        let summary_idx = broadcast
+            .iter()
+            .position(|e| {
+                e.get("subtype").and_then(serde_json::Value::as_str) == Some("session_summary")
+            })
+            .expect("daemon must synthesize live session_summary");
+        let finish_idx = broadcast
+            .iter()
+            .position(|e| {
+                e.get("type").and_then(serde_json::Value::as_str) == Some("turn_finished")
+            })
+            .unwrap();
+        assert!(summary_idx < finish_idx);
+        assert!(broadcast[summary_idx].get("sequence").is_some());
+        assert_eq!(
+            broadcast[summary_idx]["diffs"][0]["file"],
+            serde_json::json!("/repo/demo.ts")
+        );
     }
 }

@@ -438,13 +438,20 @@ fn build_router(ctx: ServerContext, static_dir: Option<PathBuf>) -> Router {
         .route("/interactive/user-input", post(user_input_respond))
         .route("/ws", get(ws_handler));
 
-    let api = routes_extended::extend_api_router(api);
-    let api = routes_agent_runtime::extend_api_router(api);
-    let api = routes_history_import::extend_api_router(api);
+    let protected_api = Router::new();
+    let protected_api = routes_extended::extend_api_router(protected_api);
+    let protected_api = routes_agent_runtime::extend_api_router(protected_api);
+    let protected_api = routes_history_import::extend_api_router(protected_api);
+    let protected_api = routes_app_config::extend_api_router(protected_api);
+    let protected_api = routes_control_plane::extend_api_router(protected_api);
+    let protected_api = routes_providers::extend_api_router(protected_api);
+    let protected_api = protected_api.layer(middleware::from_fn_with_state(
+        ctx.clone(),
+        bearer_auth_middleware,
+    ));
+
+    let api = api.merge(protected_api);
     let api = routes_companion::extend_api_router(api);
-    let api = routes_app_config::extend_api_router(api);
-    let api = routes_control_plane::extend_api_router(api);
-    let api = routes_providers::extend_api_router(api);
     let api = routes_terminal::extend_api_router(api);
     let api = browser_automation::extend_api_router(api);
     let api = crate::computer_use::approval::extend_api_router(api);
@@ -1326,6 +1333,50 @@ async fn serve_session_socket(socket: &mut WebSocket, ctx: &ServerContext, sessi
         return;
     }
 
+    pump_filtered_broadcast_socket(
+        socket,
+        &mut rx,
+        |CompanionBroadcastEvent {
+             session_id: event_session_id,
+             event,
+         }| {
+            if event_session_id != session_id {
+                return None;
+            }
+            // 运行态帧是生产端显式广播的(companion/state.rs `broadcast_turn_state`):
+            // 翻转时沿 event_tx 发出一条 `type: state` 帧,这里原样转发。
+            Some(
+                if event.get("type").and_then(serde_json::Value::as_str) == Some("state") {
+                    event
+                } else {
+                    serde_json::json!({ "type": "event", "sessionId": session_id, "event": event })
+                },
+            )
+        },
+    )
+    .await;
+}
+
+async fn bearer_auth_middleware(
+    State(ctx): State<ServerContext>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0);
+    if let Err(error) = authorize(&ctx, request.headers(), peer) {
+        return error.into_response();
+    }
+    next.run(request).await
+}
+
+async fn pump_filtered_broadcast_socket(
+    socket: &mut WebSocket,
+    rx: &mut tokio::sync::broadcast::Receiver<CompanionBroadcastEvent>,
+    mut map_event: impl FnMut(CompanionBroadcastEvent) -> Option<serde_json::Value>,
+) {
     loop {
         tokio::select! {
             incoming = socket.recv() => {
@@ -1343,23 +1394,14 @@ async fn serve_session_socket(socket: &mut WebSocket, ctx: &ServerContext, sessi
             }
             event = rx.recv() => {
                 match event {
-                    Ok(CompanionBroadcastEvent { session_id: event_session_id, event }) if event_session_id == session_id => {
-                        // 运行态帧是生产端显式广播的(companion/state.rs
-                        // `broadcast_turn_state`):翻转时沿 event_tx 发出一条
-                        // `type: state` 帧,这里原样转发。不能在订阅端按
-                        // `is_turn_active` 探测派生 —— 探测发生在订阅任务的
-                        // 唤醒轮询里,与事件帧队列的接收顺序没有全局保证,
-                        // state 帧可能被插到终态事件帧之前。
-                        let payload = if event.get("type").and_then(serde_json::Value::as_str) == Some("state") {
-                            event
-                        } else {
-                            serde_json::json!({ "type": "event", "sessionId": session_id, "event": event })
+                    Ok(broadcast_event) => {
+                        let Some(payload) = map_event(broadcast_event) else {
+                            continue;
                         };
                         if socket.send(Message::Text(payload.to_string().into())).await.is_err() {
                             break;
                         }
                     }
-                    Ok(_) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(_) => break,
                 }
@@ -1407,40 +1449,20 @@ async fn serve_control_socket(
         return;
     }
 
-    loop {
-        tokio::select! {
-            incoming = socket.recv() => {
-                match incoming {
-                    Some(Ok(Message::Close(_))) | None => break,
-                    Some(Ok(Message::Ping(payload))) if socket
-                        .send(Message::Pong(payload.clone()))
-                        .await
-                        .is_err() =>
-                    {
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-            event = rx.recv() => {
-                match event {
-                    Ok(CompanionBroadcastEvent { session_id, event }) if session_id.is_empty() => {
-                        let payload = serde_json::json!({
-                            "type": "event",
-                            "sessionId": "",
-                            "event": event,
-                        });
-                        if socket.send(Message::Text(payload.to_string().into())).await.is_err() {
-                            break;
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(_) => break,
-                }
-            }
-        }
-    }
+    pump_filtered_broadcast_socket(
+        socket,
+        &mut rx,
+        |CompanionBroadcastEvent { session_id, event }| {
+            session_id.is_empty().then(|| {
+                serde_json::json!({
+                    "type": "event",
+                    "sessionId": "",
+                    "event": event,
+                })
+            })
+        },
+    )
+    .await;
 }
 
 pub(crate) fn is_loopback_peer(peer: Option<SocketAddr>) -> bool {

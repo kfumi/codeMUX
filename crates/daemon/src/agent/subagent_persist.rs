@@ -27,19 +27,13 @@ pub(crate) fn is_live_streaming_subagent_event(event: &Value) -> bool {
     if event.get("type").and_then(Value::as_str) != Some("subagent_timeline") {
         return false;
     }
-    matches!(
-        event
-            .get("event")
-            .and_then(|inner| inner.get("type"))
-            .and_then(Value::as_str),
-        Some(
-            "text_delta"
-                | "reasoning_delta"
-                | "tool_input_delta"
-                | "content_started"
-                | "content_finished"
-        )
-    )
+    event
+        .get("event")
+        .and_then(|inner| inner.get("type"))
+        .and_then(Value::as_str)
+        .is_some_and(|event_type| {
+            crate::agent::timeline_persist::LIVE_STREAMING_EVENT_TYPES.contains(&event_type)
+        })
 }
 
 /// Persist one raw sidecar event if it is a subagent event. Returns the
