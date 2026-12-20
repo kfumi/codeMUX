@@ -20,17 +20,8 @@ use super::codex_history::{
     codex_collab_tool_kind, convert_codex_history_values_to_events, find_codex_session_jsonl,
     read_codex_session_meta_id, spawn_output_agent_id, CodexCollabToolKind,
 };
+use super::history_events::SubagentHistoryEntry;
 use super::native_jsonl::read_json_stream_values;
-
-pub(crate) struct CodexSubagentHistory {
-    pub subagent_id: String,
-    /// Sidecar-shaped `subagent_upsert` event, ready for
-    /// `operations::upsert_session_subagent`.
-    pub upsert: Value,
-    /// Sidecar-shaped `subagent_timeline` envelopes, ready for
-    /// `operations::append_session_subagent_event`.
-    pub timeline: Vec<Value>,
-}
 
 /// The parent-side `spawn_agent` call that launched a child thread.
 struct SpawnBinding {
@@ -44,7 +35,7 @@ pub(crate) fn load_codex_session_subagent_history(
     home: &Path,
     parent_session_id: &str,
     app_session_id: &str,
-) -> Vec<CodexSubagentHistory> {
+) -> Vec<SubagentHistoryEntry> {
     let sessions_dir = home.join(".codex").join("sessions");
     let Some(parent_path) = find_codex_session_jsonl(&sessions_dir, parent_session_id) else {
         return Vec::new();
@@ -104,7 +95,7 @@ pub(crate) fn load_codex_session_subagent_history(
             "tool_call_id": binding.call_id,
         });
 
-        entries.push(CodexSubagentHistory {
+        entries.push(SubagentHistoryEntry {
             subagent_id: binding.call_id,
             upsert,
             timeline,

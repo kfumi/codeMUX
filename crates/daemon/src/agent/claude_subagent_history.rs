@@ -14,17 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::history_events::normalize_history_events;
-
-pub(crate) struct ClaudeSubagentHistory {
-    pub subagent_id: String,
-    /// Sidecar-shaped `subagent_upsert` event, ready for
-    /// `operations::upsert_session_subagent`.
-    pub upsert: Value,
-    /// Sidecar-shaped `subagent_timeline` envelopes, ready for
-    /// `operations::append_session_subagent_event`.
-    pub timeline: Vec<Value>,
-}
+use super::history_events::{normalize_history_events, SubagentHistoryEntry};
 
 /// Locate `<projects>/<project>/<claude_session_id>/subagents` — the session
 /// subdirectory that holds the per-child transcripts.
@@ -99,7 +89,7 @@ pub(crate) fn load_claude_session_subagent_history(
     claude_dir: &Path,
     claude_session_id: &str,
     app_session_id: &str,
-) -> Vec<ClaudeSubagentHistory> {
+) -> Vec<SubagentHistoryEntry> {
     let Some(subagents_dir) = find_claude_session_subagents_dir(claude_dir, claude_session_id)
     else {
         return Vec::new();
@@ -176,7 +166,7 @@ pub(crate) fn load_claude_session_subagent_history(
             "tool_call_id": tool_use_id,
         });
 
-        entries.push(ClaudeSubagentHistory {
+        entries.push(SubagentHistoryEntry {
             subagent_id,
             upsert,
             timeline,

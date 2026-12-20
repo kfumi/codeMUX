@@ -2,6 +2,15 @@ use serde_json::{json, Value};
 
 use super::turn_artifact_summary::inject_turn_artifact_summaries;
 
+/// Normalized subagent descriptor and timeline restored from a provider's
+/// on-disk storage, ready for `operations::upsert_session_subagent` and
+/// `operations::append_session_subagent_event`.
+pub(crate) struct SubagentHistoryEntry {
+    pub subagent_id: String,
+    pub upsert: Value,
+    pub timeline: Vec<Value>,
+}
+
 /// Converts provider history records into the CodeMUX Event interface.
 ///
 /// Provider-specific loaders may keep their native parsing logic and fixtures;

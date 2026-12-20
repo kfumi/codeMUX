@@ -19,26 +19,10 @@ use std::collections::HashMap;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
-use super::history_events::normalize_history_events;
+use super::history_events::{normalize_history_events, SubagentHistoryEntry};
 use super::opencode_history::{
-    load_opencode_parts, sort_opencode_parts, stringify_value, timestamp_string, OpenCodePart,
+    sort_opencode_parts, stringify_value, timestamp_string, OpenCodePart, OpenCodeStore,
 };
-
-pub(crate) struct OpenCodeSubagentHistory {
-    pub subagent_id: String,
-    /// Sidecar-shaped `subagent_upsert` event, ready for
-    /// `operations::upsert_session_subagent`.
-    pub upsert: Value,
-    /// Sidecar-shaped `subagent_timeline` envelopes, ready for
-    /// `operations::append_session_subagent_event`.
-    pub timeline: Vec<Value>,
-}
-
-struct ChildSession {
-    id: String,
-    agent: Option<String>,
-    title: Option<String>,
-}
 
 /// The parent-side Task tool part that spawned a child session.
 struct TaskBinding {
@@ -50,8 +34,9 @@ pub(crate) fn load_opencode_session_subagent_history(
     connection: &Connection,
     opencode_session_id: &str,
     app_session_id: &str,
-) -> Vec<OpenCodeSubagentHistory> {
-    let children = match query_child_sessions(connection, opencode_session_id) {
+) -> Vec<SubagentHistoryEntry> {
+    let store = OpenCodeStore::new(connection);
+    let children = match store.child_sessions(opencode_session_id) {
         Ok(children) => children,
         Err(error) => {
             log::warn!(
@@ -66,7 +51,7 @@ pub(crate) fn load_opencode_session_subagent_history(
     if children.is_empty() {
         return Vec::new();
     }
-    let bindings = load_parent_task_bindings(connection, opencode_session_id);
+    let bindings = load_parent_task_bindings(&store, opencode_session_id);
 
     let mut entries = Vec::new();
     for child in children {
@@ -77,7 +62,7 @@ pub(crate) fn load_opencode_session_subagent_history(
             .map(|binding| binding.call_id.clone())
             .unwrap_or_else(|| format!("opencode-subagent-{}", child.id));
 
-        let raw_events = build_child_raw_events(connection, &child.id, app_session_id);
+        let raw_events = build_child_raw_events(&store, &child.id, app_session_id);
         if raw_events.is_empty() {
             continue;
         }
@@ -121,7 +106,7 @@ pub(crate) fn load_opencode_session_subagent_history(
             "tool_call_id": binding.map(|binding| Value::from(binding.call_id.clone())).unwrap_or(Value::Null),
         });
 
-        entries.push(OpenCodeSubagentHistory {
+        entries.push(SubagentHistoryEntry {
             subagent_id,
             upsert,
             timeline,
@@ -130,44 +115,15 @@ pub(crate) fn load_opencode_session_subagent_history(
     entries
 }
 
-fn query_child_sessions(
-    connection: &Connection,
-    parent_session_id: &str,
-) -> Result<Vec<ChildSession>, String> {
-    let query = match super::opencode_history::opencode_schema_version(connection) {
-        Some(2) => "SELECT id, agent, title FROM session_v2 WHERE parent_id = ?1 ORDER BY time_created ASC, id ASC",
-        Some(1) => "SELECT id, agent, title FROM session WHERE parent_id = ?1 ORDER BY time_created ASC, id ASC",
-        _ => return Ok(Vec::new()),
-    };
-    let mut statement = connection
-        .prepare(query)
-        .map_err(|error| format!("Failed to query OpenCode child sessions: {}", error))?;
-    let rows = statement
-        .query_map([parent_session_id], |row| {
-            let id: String = row.get(0)?;
-            let agent: Option<String> = row.get(1)?;
-            let title: Option<String> = row.get(2)?;
-            Ok((id, agent, title))
-        })
-        .map_err(|error| format!("Failed to read OpenCode child sessions: {}", error))?;
-    let mut children = Vec::new();
-    for row in rows {
-        let (id, agent, title) =
-            row.map_err(|error| format!("Failed to decode OpenCode child session: {}", error))?;
-        children.push(ChildSession { id, agent, title });
-    }
-    Ok(children)
-}
-
 /// Map child session id → the parent Task tool part that spawned it. Several
 /// parent parts may reference the same child (pending → running → completed);
 /// keep the first with a non-empty callID.
 fn load_parent_task_bindings(
-    connection: &Connection,
+    store: &OpenCodeStore<'_>,
     parent_session_id: &str,
 ) -> HashMap<String, TaskBinding> {
     let mut bindings: HashMap<String, TaskBinding> = HashMap::new();
-    let Ok(parts) = load_session_parts(connection, parent_session_id) else {
+    let Ok(parts) = store.session_parts_flat(parent_session_id) else {
         return bindings;
     };
     for part in &parts {
@@ -221,16 +177,16 @@ fn is_task_tool_part(part: &Value) -> bool {
 /// child session's messages and parts. Parts carry their final state, so tool
 /// arguments come out complete.
 fn build_child_raw_events(
-    connection: &Connection,
+    store: &OpenCodeStore<'_>,
     child_session_id: &str,
     app_session_id: &str,
 ) -> Vec<Value> {
     let mut raw_events = Vec::new();
-    let Ok(messages) = query_child_messages(connection, child_session_id) else {
+    let Ok(messages) = store.session_messages(child_session_id) else {
         return raw_events;
     };
     for (message_id, time_created, role) in messages {
-        let Ok(parts) = load_opencode_parts(connection, child_session_id, &message_id) else {
+        let Ok(parts) = store.message_parts(child_session_id, &message_id) else {
             continue;
         };
         let mut parts = parts;
@@ -258,68 +214,6 @@ fn build_child_raw_events(
         raw_events.extend(tool_results);
     }
     raw_events
-}
-
-type ChildMessage = (String, i64, String);
-
-fn query_child_messages(
-    connection: &Connection,
-    child_session_id: &str,
-) -> Result<Vec<ChildMessage>, String> {
-    match super::opencode_history::opencode_schema_version(connection) {
-        Some(2) => {
-            let mut statement = connection
-                .prepare(
-                    "SELECT id, time_created, type FROM session_message WHERE session_id = ?1 ORDER BY seq ASC, time_created ASC, id ASC",
-                )
-                .map_err(|error| format!("Failed to query OpenCode 2.x child messages: {}", error))?;
-            let rows = statement
-                .query_map([child_session_id], |row| {
-                    let id: String = row.get(0)?;
-                    let time_created: i64 = row.get(1)?;
-                    let role: String = row.get(2)?;
-                    Ok((id, time_created, role))
-                })
-                .map_err(|error| {
-                    format!("Failed to read OpenCode 2.x child messages: {}", error)
-                })?;
-            let collected = rows
-                .map(|r| {
-                    r.map_err(|e| format!("Failed to decode OpenCode 2.x child message: {}", e))
-                })
-                .collect();
-            return collected;
-        }
-        Some(1) => {}
-        _ => return Ok(Vec::new()),
-    }
-
-    let mut statement = connection
-        .prepare(
-            "SELECT id, time_created, data FROM message WHERE session_id = ?1 ORDER BY time_created ASC, id ASC",
-        )
-        .map_err(|error| format!("Failed to query OpenCode child messages: {}", error))?;
-    let rows = statement
-        .query_map([child_session_id], |row| {
-            let id: String = row.get(0)?;
-            let time_created: i64 = row.get(1)?;
-            let data: String = row.get(2)?;
-            Ok((id, time_created, data))
-        })
-        .map_err(|error| format!("Failed to read OpenCode child messages: {}", error))?;
-    let mut messages = Vec::new();
-    for row in rows {
-        let (id, time_created, data) =
-            row.map_err(|error| format!("Failed to decode OpenCode child message: {}", error))?;
-        let message: Value = serde_json::from_str(&data).unwrap_or_else(|_| json!({}));
-        let role = message
-            .get("role")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        messages.push((id, time_created, role));
-    }
-    Ok(messages)
 }
 
 /// The child's opening user message is the task prompt (text part); a
@@ -455,57 +349,6 @@ fn build_assistant_raw_event(
         "parent_tool_use_id": Value::Null,
     });
     (assistant, tool_results)
-}
-
-fn load_session_parts(
-    connection: &Connection,
-    session_id: &str,
-) -> Result<Vec<OpenCodePart>, String> {
-    if super::opencode_history::has_opencode_v2_schema(connection) {
-        let mut statement = connection
-            .prepare("SELECT message_id, ordinal, call_id, time_created, data FROM session_part WHERE session_id = ?1 ORDER BY time_created ASC, ordinal ASC")
-            .map_err(|error| format!("Failed to query OpenCode 2.x parts: {}", error))?;
-        let rows = statement
-            .query_map([session_id], |row| {
-                let message_id: String = row.get(0)?;
-                let ordinal: i64 = row.get(1)?;
-                let call_id: Option<String> = row.get(2)?;
-                let time_created: i64 = row.get(3)?;
-                let data: String = row.get(4)?;
-                Ok(super::opencode_history::decode_opencode_v2_part(
-                    &message_id,
-                    ordinal,
-                    call_id,
-                    time_created,
-                    &data,
-                ))
-            })
-            .map_err(|error| format!("Failed to read OpenCode 2.x parts: {}", error))?;
-        return rows
-            .map(|row| {
-                row.map_err(|error| format!("Failed to decode OpenCode 2.x part: {}", error))
-            })
-            .collect();
-    }
-
-    let mut statement = connection
-        .prepare("SELECT id, time_created, data FROM part WHERE session_id = ?1 ORDER BY time_created ASC, id ASC")
-        .map_err(|error| format!("Failed to query OpenCode parts: {}", error))?;
-    let rows = statement
-        .query_map([session_id], |row| {
-            let data: String = row.get(2)?;
-            Ok(OpenCodePart {
-                id: row.get(0)?,
-                time_created: row.get(1)?,
-                data: serde_json::from_str(&data).unwrap_or_else(|_| json!({})),
-            })
-        })
-        .map_err(|error| format!("Failed to read OpenCode parts: {}", error))?;
-    let mut parts = Vec::new();
-    for row in rows {
-        parts.push(row.map_err(|error| format!("Failed to decode OpenCode part: {}", error))?);
-    }
-    Ok(parts)
 }
 
 fn string_field(input: &Value, keys: &[&str]) -> Option<String> {

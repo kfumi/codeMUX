@@ -1707,13 +1707,13 @@ fn load_opencode_user_text(
     Ok(texts.join("\n"))
 }
 
-pub(crate) fn has_opencode_v2_schema(connection: &Connection) -> bool {
+fn has_opencode_v2_schema(connection: &Connection) -> bool {
     opencode_schema_version(connection) == Some(2)
 }
 
 /// 探测 `opencode.db` 的 Schema 版本：`Some(2)` = V2（`session_v2`），`Some(1)` = 1.x（`message`），
 /// `None` = 尚未初始化/缺表（调用方按空历史处理，不崩溃）。
-pub(crate) fn opencode_schema_version(connection: &Connection) -> Option<u8> {
+fn opencode_schema_version(connection: &Connection) -> Option<u8> {
     if connection
         .query_row(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_v2' LIMIT 1",
@@ -1737,7 +1737,7 @@ pub(crate) fn opencode_schema_version(connection: &Connection) -> Option<u8> {
     None
 }
 
-pub(crate) fn decode_opencode_v2_part(
+fn decode_opencode_v2_part(
     message_id: &str,
     ordinal: i64,
     call_id: Option<String>,
@@ -2406,6 +2406,398 @@ fn load_latest_opencode_token_usage_from_connection(
     }
 
     Ok(None)
+}
+
+pub(crate) type OpenCodeSessionMetadataRow = (String, usize, Option<i64>, Option<i64>);
+
+pub(crate) struct OpenCodeChildSession {
+    pub id: String,
+    pub agent: Option<String>,
+    pub title: Option<String>,
+}
+
+/// Single seam encapsulating OpenCode's on-disk SQLite v1/v2 schema so callers
+/// (`history_import`, `opencode_subagent_history`) never branch on table names.
+pub(crate) struct OpenCodeStore<'a> {
+    connection: &'a Connection,
+}
+
+impl<'a> OpenCodeStore<'a> {
+    pub(crate) fn new(connection: &'a Connection) -> Self {
+        Self { connection }
+    }
+
+    pub(crate) fn session_metadata_all(&self) -> Result<Vec<OpenCodeSessionMetadataRow>, String> {
+        let is_v2 = has_opencode_v2_schema(self.connection);
+        let primary_sql = if is_v2 {
+            "SELECT session_id, COUNT(*), MIN(time_created), MAX(time_updated) FROM session_message GROUP BY session_id ORDER BY session_id ASC"
+        } else {
+            "SELECT session_id, COUNT(*), MIN(time_created), MAX(time_updated) FROM message GROUP BY session_id ORDER BY session_id ASC"
+        };
+        let fallback_sql = if is_v2 {
+            "SELECT session_id, COUNT(*), MIN(time_created), MAX(time_created) FROM session_message GROUP BY session_id ORDER BY session_id ASC"
+        } else {
+            "SELECT session_id, COUNT(*), MIN(time_created), MAX(time_created) FROM message GROUP BY session_id ORDER BY session_id ASC"
+        };
+        let mut statement = match self.connection.prepare(primary_sql) {
+            Ok(statement) => statement,
+            Err(_) => self
+                .connection
+                .prepare(fallback_sql)
+                .map_err(|error| format!("Failed to inspect OpenCode message metadata: {error}"))?,
+        };
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, usize>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                ))
+            })
+            .map_err(|error| format!("Failed to read OpenCode message metadata: {error}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("Failed to read OpenCode message metadata: {error}"))
+    }
+
+    pub(crate) fn session_metadata(
+        &self,
+        session_id: &str,
+    ) -> Result<(i64, Option<i64>, Option<i64>), String> {
+        let read_metadata = |sql: &str| {
+            self.connection
+                .query_row(sql, rusqlite::params![session_id], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<i64>>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                    ))
+                })
+        };
+        let is_v2 = has_opencode_v2_schema(self.connection);
+        read_metadata(if is_v2 {
+            "SELECT COUNT(*), MIN(time_created), MAX(time_updated) FROM session_message WHERE session_id = ?1"
+        } else {
+            "SELECT COUNT(*), MIN(time_created), MAX(time_updated) FROM message WHERE session_id = ?1"
+        })
+        .or_else(|_| {
+            read_metadata(if is_v2 {
+                "SELECT COUNT(*), MIN(time_created), MAX(time_created) FROM session_message WHERE session_id = ?1"
+            } else {
+                "SELECT COUNT(*), MIN(time_created), MAX(time_created) FROM message WHERE session_id = ?1"
+            })
+        })
+        .map_err(|error| format!("Failed to recheck OpenCode session metadata: {error}"))
+    }
+
+    pub(crate) fn session_titles(&self) -> HashMap<String, String> {
+        let query = if has_opencode_v2_schema(self.connection) {
+            "SELECT id, title FROM session_v2 WHERE title IS NOT NULL"
+        } else {
+            "SELECT id, title FROM session WHERE title IS NOT NULL"
+        };
+        self.read_string_pairs(query)
+    }
+
+    pub(crate) fn session_directories(&self) -> HashMap<String, String> {
+        let query = if has_opencode_v2_schema(self.connection) {
+            "SELECT id, directory FROM session_v2 WHERE directory IS NOT NULL"
+        } else {
+            "SELECT id, directory FROM session WHERE directory IS NOT NULL"
+        };
+        self.read_string_pairs(query)
+    }
+
+    /// Batch-load title fallbacks for untitled sessions across both OpenCode
+    /// v1 (`message`/`part`) and v2 (`session_message`/`session_part`) schemas.
+    pub(crate) fn untitled_session_titles(
+        &self,
+        session_ids: &std::collections::HashSet<String>,
+    ) -> HashMap<String, String> {
+        if session_ids.is_empty() {
+            return HashMap::new();
+        }
+        let Some(version) = opencode_schema_version(self.connection) else {
+            return HashMap::new();
+        };
+        let is_v2 = version == 2;
+        let first_user_sql = if is_v2 {
+            "SELECT id, session_id, data FROM (
+                 SELECT id, session_id, data,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY session_id ORDER BY seq ASC, time_created ASC, id ASC
+                        ) AS row_number
+                 FROM session_message
+                 WHERE type = 'user'
+             ) WHERE row_number = 1"
+        } else {
+            "SELECT id, session_id, data FROM (
+                 SELECT id, session_id, data,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY session_id ORDER BY time_created ASC, id ASC
+                        ) AS row_number
+                 FROM message
+                 WHERE json_valid(data) AND json_extract(data, '$.role') = 'user'
+             ) WHERE row_number = 1"
+        };
+        let Ok(mut statement) = self.connection.prepare(first_user_sql) else {
+            return HashMap::new();
+        };
+        let Ok(rows) = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        }) else {
+            return HashMap::new();
+        };
+
+        let mut titles = HashMap::new();
+        let mut message_ids_needing_parts = Vec::new();
+        for row in rows.flatten() {
+            let (message_id, session_id, data) = row;
+            if !session_ids.contains(&session_id) {
+                continue;
+            }
+            let embedded_title = serde_json::from_str::<Value>(&data)
+                .ok()
+                .and_then(|message| {
+                    message
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .or_else(|| message.get("content").and_then(Value::as_str))
+                        .map(ToOwned::to_owned)
+                        .or_else(|| {
+                            message
+                                .get("content")
+                                .and_then(Value::as_array)
+                                .and_then(|blocks| blocks.first())
+                                .and_then(|block| block.get("text"))
+                                .and_then(Value::as_str)
+                                .map(ToOwned::to_owned)
+                        })
+                })
+                .map(|text| text.trim().to_string())
+                .filter(|text| !text.is_empty());
+            if let Some(title) = embedded_title {
+                titles.insert(session_id, title);
+            } else {
+                message_ids_needing_parts.push((session_id, message_id));
+            }
+        }
+        if message_ids_needing_parts.is_empty() {
+            return titles;
+        }
+
+        // One bounded dynamic OR query avoids per-message part loading. The
+        // limits stay below SQLite's default 999 bind-parameter ceiling.
+        const BATCH_SIZE: usize = 400;
+        let (part_table, order_clause) = if is_v2 {
+            (
+                "session_part",
+                "session_id ASC, ordinal ASC, time_created ASC",
+            )
+        } else {
+            ("part", "session_id ASC, time_created ASC, id ASC")
+        };
+        for batch in message_ids_needing_parts.chunks(BATCH_SIZE) {
+            let filters = std::iter::repeat_n("(session_id = ? AND message_id = ?)", batch.len())
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            let sql = format!(
+                "SELECT session_id, json_extract(data, '$.text') \
+                 FROM {part_table} \
+                 WHERE json_valid(data) \
+                   AND json_extract(data, '$.type') = 'text' \
+                   AND ({filters}) \
+                 ORDER BY {order_clause}"
+            );
+            let Ok(mut statement) = self.connection.prepare(&sql) else {
+                continue;
+            };
+            let parameters = batch
+                .iter()
+                .flat_map(|(session_id, message_id)| [session_id.as_str(), message_id.as_str()]);
+            let Ok(rows) = statement.query_map(rusqlite::params_from_iter(parameters), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            }) else {
+                continue;
+            };
+            for (session_id, text) in rows.flatten() {
+                let title = text
+                    .map(|text| text.trim().to_string())
+                    .filter(|text| !text.is_empty());
+                if let Some(title) = title {
+                    titles.entry(session_id).or_insert(title);
+                }
+            }
+        }
+        titles
+    }
+
+    pub(crate) fn child_sessions(
+        &self,
+        parent_session_id: &str,
+    ) -> Result<Vec<OpenCodeChildSession>, String> {
+        let query = match opencode_schema_version(self.connection) {
+            Some(2) => "SELECT id, agent, title FROM session_v2 WHERE parent_id = ?1 ORDER BY time_created ASC, id ASC",
+            Some(1) => "SELECT id, agent, title FROM session WHERE parent_id = ?1 ORDER BY time_created ASC, id ASC",
+            _ => return Ok(Vec::new()),
+        };
+        let mut statement = self
+            .connection
+            .prepare(query)
+            .map_err(|error| format!("Failed to query OpenCode child sessions: {}", error))?;
+        let rows = statement
+            .query_map([parent_session_id], |row| {
+                Ok(OpenCodeChildSession {
+                    id: row.get(0)?,
+                    agent: row.get(1)?,
+                    title: row.get(2)?,
+                })
+            })
+            .map_err(|error| format!("Failed to read OpenCode child sessions: {}", error))?;
+        rows.map(|row| {
+            row.map_err(|error| format!("Failed to decode OpenCode child session: {}", error))
+        })
+        .collect()
+    }
+
+    pub(crate) fn session_messages(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<(String, i64, String)>, String> {
+        match opencode_schema_version(self.connection) {
+            Some(2) => {
+                let mut statement = self
+                    .connection
+                    .prepare(
+                        "SELECT id, time_created, type FROM session_message WHERE session_id = ?1 ORDER BY seq ASC, time_created ASC, id ASC",
+                    )
+                    .map_err(|error| format!("Failed to query OpenCode 2.x child messages: {}", error))?;
+                let rows = statement
+                    .query_map([session_id], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    })
+                    .map_err(|error| {
+                        format!("Failed to read OpenCode 2.x child messages: {}", error)
+                    })?;
+                rows.map(|r| {
+                    r.map_err(|e| format!("Failed to decode OpenCode 2.x child message: {}", e))
+                })
+                .collect()
+            }
+            Some(1) => {
+                let mut statement = self
+                    .connection
+                    .prepare(
+                        "SELECT id, time_created, data FROM message WHERE session_id = ?1 ORDER BY time_created ASC, id ASC",
+                    )
+                    .map_err(|error| format!("Failed to query OpenCode child messages: {}", error))?;
+                let rows = statement
+                    .query_map([session_id], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    })
+                    .map_err(|error| {
+                        format!("Failed to read OpenCode child messages: {}", error)
+                    })?;
+                let mut messages = Vec::new();
+                for row in rows {
+                    let (id, time_created, data) = row.map_err(|error| {
+                        format!("Failed to decode OpenCode child message: {}", error)
+                    })?;
+                    let message: Value =
+                        serde_json::from_str(&data).unwrap_or_else(|_| serde_json::json!({}));
+                    let role = message
+                        .get("role")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    messages.push((id, time_created, role));
+                }
+                Ok(messages)
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    pub(crate) fn session_parts_flat(&self, session_id: &str) -> Result<Vec<OpenCodePart>, String> {
+        if has_opencode_v2_schema(self.connection) {
+            let mut statement = self
+                .connection
+                .prepare("SELECT message_id, ordinal, call_id, time_created, data FROM session_part WHERE session_id = ?1 ORDER BY time_created ASC, ordinal ASC")
+                .map_err(|error| format!("Failed to query OpenCode 2.x parts: {}", error))?;
+            let rows = statement
+                .query_map([session_id], |row| {
+                    let message_id: String = row.get(0)?;
+                    let ordinal: i64 = row.get(1)?;
+                    let call_id: Option<String> = row.get(2)?;
+                    let time_created: i64 = row.get(3)?;
+                    let data: String = row.get(4)?;
+                    Ok(decode_opencode_v2_part(
+                        &message_id,
+                        ordinal,
+                        call_id,
+                        time_created,
+                        &data,
+                    ))
+                })
+                .map_err(|error| format!("Failed to read OpenCode 2.x parts: {}", error))?;
+            return rows
+                .map(|row| {
+                    row.map_err(|error| format!("Failed to decode OpenCode 2.x part: {}", error))
+                })
+                .collect();
+        }
+
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, time_created, data FROM part WHERE session_id = ?1 ORDER BY time_created ASC, id ASC")
+            .map_err(|error| format!("Failed to query OpenCode parts: {}", error))?;
+        let rows = statement
+            .query_map([session_id], |row| {
+                let data: String = row.get(2)?;
+                Ok(OpenCodePart {
+                    id: row.get(0)?,
+                    time_created: row.get(1)?,
+                    data: serde_json::from_str(&data).unwrap_or_else(|_| serde_json::json!({})),
+                })
+            })
+            .map_err(|error| format!("Failed to read OpenCode parts: {}", error))?;
+        rows.map(|row| row.map_err(|error| format!("Failed to decode OpenCode part: {}", error)))
+            .collect()
+    }
+
+    pub(crate) fn message_parts(
+        &self,
+        session_id: &str,
+        message_id: &str,
+    ) -> Result<Vec<OpenCodePart>, String> {
+        load_opencode_parts(self.connection, session_id, message_id)
+    }
+
+    fn read_string_pairs(&self, query: &str) -> HashMap<String, String> {
+        let Ok(mut statement) = self.connection.prepare(query) else {
+            return HashMap::new();
+        };
+        let Ok(rows) = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }) else {
+            return HashMap::new();
+        };
+        rows.filter_map(Result::ok)
+            .filter(|(_, value)| !value.trim().is_empty())
+            .collect()
+    }
 }
 
 pub(crate) struct OpenCodePart {

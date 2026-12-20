@@ -16,8 +16,8 @@ use crate::agent::codex_subagent_history::load_codex_session_subagent_history;
 use crate::agent::commands::{
     convert_codex_history_values_to_events, home_dir, should_include_claude_history_event,
 };
-use crate::agent::history_events::normalize_history_events;
-use crate::agent::opencode_history;
+use crate::agent::history_events::{normalize_history_events, SubagentHistoryEntry};
+use crate::agent::opencode_history::{self, OpenCodeStore};
 use crate::agent::opencode_subagent_history::load_opencode_session_subagent_history;
 use crate::agent::pi_history::{convert_pi_history_values_to_events, pi_native_sessions_root};
 use crate::config::types::AgentKind;
@@ -446,28 +446,18 @@ async fn load_native_session_events(
     }
 }
 
-/// Backfill subagent descriptors and timelines from the Claude CLI's on-disk
-/// `subagents/` transcripts after a native history (re)sync. Descriptors that
-/// already exist (live sidecar captures) are left untouched. `conn` is the
-/// app database connection, already locked by the caller.
-fn backfill_claude_subagent_history(
+/// Shared subagent backfill loop across all providers. Live sidecar captures
+/// win unless a lossy capture is missing refreshed tool arguments, in which
+/// case the on-disk timeline replaces it. Returns `restored + repaired`.
+fn apply_subagent_history_entries(
     conn: &mut Connection,
     app_session_id: &str,
+    provider_label: &str,
+    entries: Vec<SubagentHistoryEntry>,
 ) -> Result<usize, String> {
-    let claude_session_id =
-        operations::get_agent_session_mapping(conn, app_session_id, AgentKind::ClaudeCode)
-            .map_err(|error| error.to_string())?
-            .map(|record| record.agent_session_id);
-    let Some(claude_session_id) = claude_session_id else {
-        return Ok(0);
-    };
-    let claude_dir = home_dir()?.join(".claude");
-    let entries =
-        load_claude_session_subagent_history(&claude_dir, &claude_session_id, app_session_id);
     if entries.is_empty() {
         return Ok(0);
     }
-
     let existing_ids: std::collections::HashSet<String> =
         operations::list_session_subagents(conn, app_session_id)
             .map_err(|error| error.to_string())?
@@ -504,16 +494,18 @@ fn backfill_claude_subagent_history(
     if restored > 0 {
         log::info!(
             target: "agent",
-            "Restored {} subagent tracks from Claude CLI history for app_session_id={}",
+            "Restored {} subagent tracks from {} for app_session_id={}",
             restored,
+            provider_label,
             app_session_id
         );
     }
     if repaired > 0 {
         log::info!(
             target: "agent",
-            "Repaired {} lossy subagent timelines from Claude CLI history for app_session_id={}",
+            "Repaired {} lossy subagent timelines from {} for app_session_id={}",
             repaired,
+            provider_label,
             app_session_id
         );
     }
@@ -522,175 +514,58 @@ fn backfill_claude_subagent_history(
 
 /// Backfill subagent descriptors and timelines from the provider CLI's on-disk
 /// storage after a native history (re)sync. Existing descriptors (live sidecar
-/// captures) are always left untouched.
+/// captures) are always left untouched unless missing tool args.
 fn backfill_subagent_history(
     conn: &mut Connection,
     app_session_id: &str,
     agent_kind: AgentKind,
 ) -> Result<usize, String> {
-    match agent_kind {
-        AgentKind::ClaudeCode => backfill_claude_subagent_history(conn, app_session_id),
-        AgentKind::Codex => backfill_codex_subagent_history(conn, app_session_id),
-        AgentKind::Opencode => backfill_opencode_subagent_history(conn, app_session_id),
-        AgentKind::Pi => Ok(0),
-        AgentKind::GeminiCli => Ok(0),
-    }
-}
-
-/// Backfill subagent descriptors and timelines from Codex's on-disk rollout
-/// files. Each collab child thread has its own rollout; the parent rollout's
-/// successful `spawn_agent` output (`{"agent_id", "nickname"}`) binds the
-/// parent-side `call_id` — the canonical subagent id — to the child rollout.
-fn backfill_codex_subagent_history(
-    conn: &mut Connection,
-    app_session_id: &str,
-) -> Result<usize, String> {
-    let codex_session_id =
-        operations::get_agent_session_mapping(conn, app_session_id, AgentKind::Codex)
+    let Some(native_session_id) =
+        operations::get_agent_session_mapping(conn, app_session_id, agent_kind)
             .map_err(|error| error.to_string())?
-            .map(|record| record.agent_session_id);
-    let Some(codex_session_id) = codex_session_id else {
+            .map(|record| record.agent_session_id)
+    else {
         return Ok(0);
     };
-    let entries =
-        load_codex_session_subagent_history(&home_dir()?, &codex_session_id, app_session_id);
-    if entries.is_empty() {
-        return Ok(0);
-    }
 
-    let existing_ids: std::collections::HashSet<String> =
-        operations::list_session_subagents(conn, app_session_id)
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .map(|record| record.subagent_id)
-            .collect();
-
-    let mut restored = 0usize;
-    let mut repaired = 0usize;
-    for entry in entries {
-        if existing_ids.contains(&entry.subagent_id) {
-            let existing_events =
-                operations::load_session_subagent_events(conn, app_session_id, &entry.subagent_id)
-                    .map_err(|error| error.to_string())?;
-            if !live_capture_missing_tool_args(&existing_events, &entry.timeline) {
-                continue;
-            }
-            operations::replace_session_subagent_timeline(
-                conn,
-                app_session_id,
-                &entry.subagent_id,
-                &entry.timeline,
+    let (provider_label, entries) = match agent_kind {
+        AgentKind::ClaudeCode => {
+            let claude_dir = home_dir()?.join(".claude");
+            (
+                "Claude CLI history",
+                load_claude_session_subagent_history(
+                    &claude_dir,
+                    &native_session_id,
+                    app_session_id,
+                ),
             )
-            .map_err(|e| e.to_string())?;
-            repaired += 1;
-            continue;
         }
-        operations::upsert_session_subagent(conn, &entry.upsert).map_err(|e| e.to_string())?;
-        for event in &entry.timeline {
-            operations::append_session_subagent_event(conn, event).map_err(|e| e.to_string())?;
-        }
-        restored += 1;
-    }
-    if restored > 0 {
-        log::info!(
-            target: "agent",
-            "Restored {} subagent tracks from Codex rollout history for app_session_id={}",
-            restored,
-            app_session_id
-        );
-    }
-    if repaired > 0 {
-        log::info!(
-            target: "agent",
-            "Repaired {} lossy subagent timelines from Codex rollout history for app_session_id={}",
-            repaired,
-            app_session_id
-        );
-    }
-    Ok(restored + repaired)
-}
-
-/// Backfill subagent descriptors and timelines from OpenCode's on-disk
-/// SQLite storage. Child sessions (`session.parent_id`) become subagent
-/// tracks; the parent Task tool part's `callID` is the canonical id.
-fn backfill_opencode_subagent_history(
-    conn: &mut Connection,
-    app_session_id: &str,
-) -> Result<usize, String> {
-    let opencode_session_id =
-        operations::get_agent_session_mapping(conn, app_session_id, AgentKind::Opencode)
-            .map_err(|error| error.to_string())?
-            .map(|record| record.agent_session_id);
-    let Some(opencode_session_id) = opencode_session_id else {
-        return Ok(0);
-    };
-    let Some(db_path) = opencode_history::find_opencode_database(&home_dir()?) else {
-        return Ok(0);
-    };
-    let connection =
-        rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        AgentKind::Codex => (
+            "Codex rollout history",
+            load_codex_session_subagent_history(&home_dir()?, &native_session_id, app_session_id),
+        ),
+        AgentKind::Opencode => {
+            let Some(db_path) = opencode_history::find_opencode_database(&home_dir()?) else {
+                return Ok(0);
+            };
+            let connection = rusqlite::Connection::open_with_flags(
+                db_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
             .map_err(|error| format!("Failed to open OpenCode database: {}", error))?;
-    let entries =
-        load_opencode_session_subagent_history(&connection, &opencode_session_id, app_session_id);
-    drop(connection);
-    if entries.is_empty() {
-        return Ok(0);
-    }
-
-    let existing_ids: std::collections::HashSet<String> =
-        operations::list_session_subagents(conn, app_session_id)
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .map(|record| record.subagent_id)
-            .collect();
-
-    let mut restored = 0usize;
-    let mut repaired = 0usize;
-    for entry in entries {
-        if existing_ids.contains(&entry.subagent_id) {
-            // Live captures normally win. Exception: a lossy capture (older
-            // sidecar builds dropped the refreshed tool_started, so tool
-            // arguments are missing) is repaired from the disk timeline,
-            // which always carries final complete parts.
-            let existing_events =
-                operations::load_session_subagent_events(conn, app_session_id, &entry.subagent_id)
-                    .map_err(|error| error.to_string())?;
-            if !live_capture_missing_tool_args(&existing_events, &entry.timeline) {
-                continue;
-            }
-            operations::replace_session_subagent_timeline(
-                conn,
-                app_session_id,
-                &entry.subagent_id,
-                &entry.timeline,
+            (
+                "OpenCode history",
+                load_opencode_session_subagent_history(
+                    &connection,
+                    &native_session_id,
+                    app_session_id,
+                ),
             )
-            .map_err(|e| e.to_string())?;
-            repaired += 1;
-            continue;
         }
-        operations::upsert_session_subagent(conn, &entry.upsert).map_err(|e| e.to_string())?;
-        for event in &entry.timeline {
-            operations::append_session_subagent_event(conn, event).map_err(|e| e.to_string())?;
-        }
-        restored += 1;
-    }
-    if restored > 0 {
-        log::info!(
-            target: "agent",
-            "Restored {} subagent tracks from OpenCode history for app_session_id={}",
-            restored,
-            app_session_id
-        );
-    }
-    if repaired > 0 {
-        log::info!(
-            target: "agent",
-            "Repaired {} lossy subagent timelines from OpenCode history for app_session_id={}",
-            repaired,
-            app_session_id
-        );
-    }
-    Ok(restored)
+        AgentKind::Pi | AgentKind::GeminiCli => return Ok(0),
+    };
+
+    apply_subagent_history_entries(conn, app_session_id, provider_label, entries)
 }
 
 /// True when the disk timeline carries content that the persisted
@@ -893,45 +768,11 @@ fn discover_opencode(home: &Path) -> Result<Vec<DiscoveredSnapshot>, String> {
     };
     let connection = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|error| format!("Failed to open OpenCode database for discovery: {error}"))?;
-    let is_v2 = opencode_history::has_opencode_v2_schema(&connection);
-    let metadata_rows = {
-        let primary_sql = if is_v2 {
-            "SELECT session_id, COUNT(*), MIN(time_created), MAX(time_updated) FROM session_message GROUP BY session_id ORDER BY session_id ASC"
-        } else {
-            "SELECT session_id, COUNT(*), MIN(time_created), MAX(time_updated) FROM message GROUP BY session_id ORDER BY session_id ASC"
-        };
-        let fallback_sql = if is_v2 {
-            "SELECT session_id, COUNT(*), MIN(time_created), MAX(time_created) FROM session_message GROUP BY session_id ORDER BY session_id ASC"
-        } else {
-            "SELECT session_id, COUNT(*), MIN(time_created), MAX(time_created) FROM message GROUP BY session_id ORDER BY session_id ASC"
-        };
-        let mut statement = match connection.prepare(primary_sql) {
-            Ok(statement) => statement,
-            Err(_) => match connection.prepare(fallback_sql) {
-                Ok(statement) => statement,
-                Err(error) => {
-                    return Err(format!(
-                        "Failed to inspect OpenCode message metadata: {error}"
-                    ));
-                }
-            },
-        };
-        let rows = statement
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, usize>(1)?,
-                    row.get::<_, Option<i64>>(2)?,
-                    row.get::<_, Option<i64>>(3)?,
-                ))
-            })
-            .map_err(|error| format!("Failed to read OpenCode message metadata: {error}"))?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|error| format!("Failed to read OpenCode message metadata: {error}"))?
-    };
+    let store = OpenCodeStore::new(&connection);
+    let metadata_rows = store.session_metadata_all()?;
 
-    let directories = opencode_session_directories(&connection);
-    let titles = opencode_session_titles(&connection);
+    let directories = store.session_directories();
+    let titles = store.session_titles();
     let untitled_session_ids: HashSet<String> = metadata_rows
         .iter()
         .filter_map(|(session_id, _, _, _)| {
@@ -942,7 +783,7 @@ fn discover_opencode(home: &Path) -> Result<Vec<DiscoveredSnapshot>, String> {
             (!has_native_title).then_some(session_id.clone())
         })
         .collect();
-    let fallback_titles = opencode_untitled_session_titles(&connection, &untitled_session_ids);
+    let fallback_titles = store.untitled_session_titles(&untitled_session_ids);
     Ok(metadata_rows
         .into_iter()
         .map(|(session_id, message_count, created, updated)| {
@@ -1001,141 +842,13 @@ fn discover_opencode(home: &Path) -> Result<Vec<DiscoveredSnapshot>, String> {
         .collect())
 }
 
-/// Batch-load title fallbacks for all untitled sessions. This performs one
-/// message query and at most one part query, regardless of session count.
-fn opencode_untitled_session_titles(
-    connection: &Connection,
-    session_ids: &HashSet<String>,
-) -> HashMap<String, String> {
-    if session_ids.is_empty() {
-        return HashMap::new();
-    }
-    let Ok(mut statement) = connection.prepare(
-        "SELECT id, session_id, data FROM (
-             SELECT id, session_id, data,
-                    ROW_NUMBER() OVER (
-                        PARTITION BY session_id ORDER BY time_created ASC, id ASC
-                    ) AS row_number
-             FROM message
-             WHERE json_valid(data) AND json_extract(data, '$.role') = 'user'
-         ) WHERE row_number = 1",
-    ) else {
-        return HashMap::new();
-    };
-    let Ok(rows) = statement.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-        ))
-    }) else {
-        return HashMap::new();
-    };
-
-    let mut titles = HashMap::new();
-    let mut message_ids_needing_parts = Vec::new();
-    for row in rows.flatten() {
-        let (message_id, session_id, data) = row;
-        if !session_ids.contains(&session_id) {
-            continue;
-        }
-        let embedded_title = serde_json::from_str::<Value>(&data)
-            .ok()
-            .and_then(|message| {
-                message
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .or_else(|| message.get("content").and_then(Value::as_str))
-                    .map(ToOwned::to_owned)
-                    .or_else(|| {
-                        message
-                            .get("content")
-                            .and_then(Value::as_array)
-                            .and_then(|blocks| blocks.first())
-                            .and_then(|block| block.get("text"))
-                            .and_then(Value::as_str)
-                            .map(ToOwned::to_owned)
-                    })
-            })
-            .map(|text| text.trim().to_string())
-            .filter(|text| !text.is_empty());
-        if let Some(title) = embedded_title {
-            titles.insert(session_id, title);
-        } else {
-            message_ids_needing_parts.push((session_id, message_id));
-        }
-    }
-    if message_ids_needing_parts.is_empty() {
-        return titles;
-    }
-
-    // One bounded dynamic OR query avoids per-message part loading. The
-    // limits stay below SQLite's default 999 bind-parameter ceiling.
-    const BATCH_SIZE: usize = 400;
-    for batch in message_ids_needing_parts.chunks(BATCH_SIZE) {
-        let filters = std::iter::repeat_n("(session_id = ? AND message_id = ?)", batch.len())
-            .collect::<Vec<_>>()
-            .join(" OR ");
-        let sql = format!(
-            "SELECT session_id, json_extract(data, '$.text') \
-             FROM part \
-             WHERE json_valid(data) \
-               AND json_extract(data, '$.type') = 'text' \
-               AND ({}) \
-             ORDER BY session_id ASC, time_created ASC, id ASC",
-            filters
-        );
-        let Ok(mut statement) = connection.prepare(&sql) else {
-            continue;
-        };
-        let parameters = batch
-            .iter()
-            .flat_map(|(session_id, message_id)| [session_id.as_str(), message_id.as_str()]);
-        let Ok(rows) = statement.query_map(rusqlite::params_from_iter(parameters), |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-        }) else {
-            continue;
-        };
-        for (session_id, text) in rows.flatten() {
-            let title = text
-                .map(|text| text.trim().to_string())
-                .filter(|text| !text.is_empty());
-            if let Some(title) = title {
-                titles.entry(session_id).or_insert(title);
-            }
-        }
-    }
-    titles
-}
-
 fn opencode_session_fingerprint(
     connection: &Connection,
     path: &Path,
     session_id: &str,
 ) -> Result<String, String> {
-    let read_metadata = |sql: &str| {
-        connection.query_row(sql, rusqlite::params![session_id], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, Option<i64>>(1)?,
-                row.get::<_, Option<i64>>(2)?,
-            ))
-        })
-    };
-    let is_v2 = opencode_history::has_opencode_v2_schema(connection);
-    let (message_count, created, updated) = read_metadata(if is_v2 {
-        "SELECT COUNT(*), MIN(time_created), MAX(time_updated) FROM session_message WHERE session_id = ?1"
-    } else {
-        "SELECT COUNT(*), MIN(time_created), MAX(time_updated) FROM message WHERE session_id = ?1"
-    })
-    .or_else(|_| {
-        read_metadata(if is_v2 {
-            "SELECT COUNT(*), MIN(time_created), MAX(time_created) FROM session_message WHERE session_id = ?1"
-        } else {
-            "SELECT COUNT(*), MIN(time_created), MAX(time_created) FROM message WHERE session_id = ?1"
-        })
-    })
-    .map_err(|error| format!("Failed to recheck OpenCode session metadata: {error}"))?;
+    let (message_count, created, updated) =
+        OpenCodeStore::new(connection).session_metadata(session_id)?;
     Ok(format!(
         "opencode:{}:{}:{}:{}",
         path.display(),
@@ -1235,48 +948,6 @@ fn hydrate_selected_opencode_snapshots(
         }
     }
     errors
-}
-
-/// opencode 会话标题映射：session.id -> session.title。查询失败（旧版 schema
-/// 无 title 列等）返回空映射，调用方按“无原生标题”继续发现。
-fn opencode_session_titles(connection: &Connection) -> HashMap<String, String> {
-    let query = if opencode_history::has_opencode_v2_schema(connection) {
-        "SELECT id, title FROM session_v2 WHERE title IS NOT NULL"
-    } else {
-        "SELECT id, title FROM session WHERE title IS NOT NULL"
-    };
-    let Ok(mut statement) = connection.prepare(query) else {
-        return HashMap::new();
-    };
-    let Ok(rows) = statement.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    }) else {
-        return HashMap::new();
-    };
-    rows.filter_map(Result::ok)
-        .filter(|(_, title)| !title.trim().is_empty())
-        .collect()
-}
-
-/// opencode 项目目录映射：session.id -> session.directory。查询失败（旧版
-/// schema 没有 session 表等）返回空映射，调用方按“无 cwd”继续发现。
-fn opencode_session_directories(connection: &Connection) -> HashMap<String, String> {
-    let query = if opencode_history::has_opencode_v2_schema(connection) {
-        "SELECT id, directory FROM session_v2 WHERE directory IS NOT NULL"
-    } else {
-        "SELECT id, directory FROM session WHERE directory IS NOT NULL"
-    };
-    let Ok(mut statement) = connection.prepare(query) else {
-        return HashMap::new();
-    };
-    let Ok(rows) = statement.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    }) else {
-        return HashMap::new();
-    };
-    rows.filter_map(Result::ok)
-        .filter(|(_, directory)| !directory.trim().is_empty())
-        .collect()
 }
 
 /// pi 存量会话发现：同时扫描用户原生 pi CLI 的会话目录（`~/.pi/agent/sessions/`
@@ -1867,7 +1538,7 @@ mod tests {
         )
         .unwrap();
 
-        let titles = opencode_session_titles(&conn);
+        let titles = OpenCodeStore::new(&conn).session_titles();
         assert_eq!(
             titles.get("s1").map(String::as_str),
             Some("Refactor auth module")
@@ -2236,15 +1907,24 @@ mod tests {
     }
 
     #[test]
-    fn opencode_v2_session_titles_and_directories_read_from_session_v2() {
+    fn opencode_v2_session_titles_directories_and_untitled_fallback_read_v2_tables() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, title TEXT, directory TEXT);\
-             INSERT INTO session_v2 VALUES ('ses-v2-1', 'My V2 Chat', 'D:/repo/demo');",
+             CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, type TEXT NOT NULL, data TEXT NOT NULL);\
+             CREATE TABLE session_part (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, message_id TEXT NOT NULL, ordinal INTEGER NOT NULL, call_id TEXT, time_created INTEGER NOT NULL, data TEXT NOT NULL);\
+             INSERT INTO session_v2 VALUES ('ses-v2-1', 'My V2 Chat', 'D:/repo/demo');\
+             INSERT INTO session_v2 VALUES ('ses-v2-2', NULL, 'D:/repo/demo');\
+             INSERT INTO session_message VALUES ('msg-1', 'ses-v2-2', 1, 100, 'user', '{}');\
+             INSERT INTO session_part VALUES (1, 'ses-v2-2', 'msg-1', 0, NULL, 100, '{\"type\":\"text\",\"text\":\"Fallback V2 Title\"}');",
         )
         .unwrap();
-        let titles = super::opencode_session_titles(&conn);
-        let dirs = super::opencode_session_directories(&conn);
+        let store = super::OpenCodeStore::new(&conn);
+        let titles = store.session_titles();
+        let dirs = store.session_directories();
+        let mut untitled = std::collections::HashSet::new();
+        untitled.insert("ses-v2-2".to_string());
+        let fallbacks = store.untitled_session_titles(&untitled);
         assert_eq!(
             titles.get("ses-v2-1").map(String::as_str),
             Some("My V2 Chat")
@@ -2253,5 +1933,78 @@ mod tests {
             dirs.get("ses-v2-1").map(String::as_str),
             Some("D:/repo/demo")
         );
+        assert_eq!(
+            fallbacks.get("ses-v2-2").map(String::as_str),
+            Some("Fallback V2 Title")
+        );
+    }
+
+    #[test]
+    fn apply_subagent_history_entries_counts_both_restored_and_repaired() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::db::schema::initialize_database(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1', 'demo', 't', 't')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, project_id, title, agent_kind, created_at, updated_at, origin) VALUES ('s1', 'p1', 'demo', 'opencode', 't', 't', 'native')",
+            [],
+        )
+        .unwrap();
+        let lossy_upsert = serde_json::json!({
+            "type": "subagent_upsert",
+            "session_id": "s1",
+            "subagent_id": "sub-existing",
+            "provider": "opencode",
+            "title": "child",
+            "status": "completed",
+        });
+        let lossy_event = serde_json::json!({
+            "type": "subagent_timeline",
+            "session_id": "s1",
+            "subagent_id": "sub-existing",
+            "provider": "opencode",
+            "event_id": "e1",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "event": { "type": "tool_started", "tool_use_id": "t1", "name": "Read", "input": {} },
+        });
+        crate::db::operations::upsert_session_subagent(&mut conn, &lossy_upsert).unwrap();
+        crate::db::operations::append_session_subagent_event(&mut conn, &lossy_event).unwrap();
+
+        let repaired_entry = super::SubagentHistoryEntry {
+            subagent_id: "sub-existing".to_string(),
+            upsert: lossy_upsert,
+            timeline: vec![serde_json::json!({
+                "type": "subagent_timeline",
+                "session_id": "s1",
+                "subagent_id": "sub-existing",
+                "provider": "opencode",
+                "event_id": "e1",
+                "timestamp": "2026-01-01T00:00:00Z",
+                "event": { "type": "tool_started", "tool_use_id": "t1", "name": "Read", "input": { "path": "a.rs" } },
+            })],
+        };
+        let new_entry = super::SubagentHistoryEntry {
+            subagent_id: "sub-new".to_string(),
+            upsert: serde_json::json!({
+                "type": "subagent_upsert",
+                "session_id": "s1",
+                "subagent_id": "sub-new",
+                "provider": "opencode",
+                "title": "child2",
+                "status": "completed",
+            }),
+            timeline: vec![],
+        };
+        let count = super::apply_subagent_history_entries(
+            &mut conn,
+            "s1",
+            "OpenCode history",
+            vec![repaired_entry, new_entry],
+        )
+        .unwrap();
+        assert_eq!(count, 2);
     }
 }
