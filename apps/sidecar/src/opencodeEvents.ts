@@ -12,11 +12,8 @@ export type StreamingPartState = {
   kind: 'text' | 'thinking';
   index: number;
   started: boolean;
-  buffered?: true;
-  deltaText?: string[];
-  streamedByNext?: true;
   messageId?: string;
-  /** Text streamed through part.delta so far (may still be growing). */
+  /** Text streamed through delta events so far (may still be growing). */
   streamedText?: string;
   /** Text already committed into an assistant_message envelope for this part. */
   envelopeEmittedText?: string;
@@ -24,7 +21,12 @@ export type StreamingPartState = {
   provisionalEnvelopeId?: string;
 };
 
-export type NextSectionKind = 'idle' | 'reasoning' | 'text';
+export type OpenCodeTurnUsage = {
+  input_tokens: number;
+  output_tokens: number;
+  cached_input_tokens: number;
+  reasoning_output_tokens: number;
+};
 
 export interface OpenCodeEventContext extends RuntimeEventContext {
   durationMs?: number;
@@ -46,12 +48,8 @@ export interface OpenCodeEventContext extends RuntimeEventContext {
   streamingParts?: Map<string, StreamingPartState>;
   /** OpenCode 2.x `session.tool.input.started` 携带工具名，后续 `session.tool.called` 仅带 id 与 input。 */
   toolNamesById?: Map<string, string>;
-  nextSection?: { kind: NextSectionKind };
-  /**
-   * When session.next.* is absent, field=text is ambiguous (reasoning + answer both use it).
-   * Prefer thinking until a reasoning part is finalized, then text.
-   */
-  idleStreamKind?: { kind: 'thinking' | 'text' };
+  /** Latest token usage snapshot reported by 2.x `session.step.ended` / `session.usage.updated`. */
+  latestUsage?: { current: OpenCodeTurnUsage | null };
 }
 
 export function getOpenCodeEventIdentity(event: unknown, turnId = 0): string | undefined {
@@ -74,17 +72,13 @@ export function getOpenCodeEventIdentity(event: unknown, turnId = 0): string | u
 
 export function getOpenCodePayloadKey(event: unknown): string {
   const record = asRecord(event);
-  const properties = asRecord(record?.properties);
-  const part = asRecord(properties?.part);
+  const data = asRecord(record?.data);
   const type = typeof record?.type === 'string' ? record.type : 'unknown';
   const sessionId = getOpenCodeEventSessionId(event) ?? '';
   const identifiers = [
-    readString(part?.id),
-    readString(part?.callID),
-    readString(part?.messageID),
-    readString(properties?.messageID),
-    readString(properties?.toolID),
-    readString(properties?.toolId),
+    readString(data?.id),
+    readString(data?.assistantMessageID),
+    readString(data?.messageID),
   ].filter((value): value is string => value !== undefined);
   const canonical = Buffer.from(stableStringify(event), 'utf8');
   const fingerprint = createHash('sha256').update(canonical).digest('hex');
@@ -95,14 +89,8 @@ export function getOpenCodeEventSessionId(event: unknown): string | undefined {
   const record = asRecord(event);
   const data = asRecord(record?.data);
   const form = asRecord(data?.form);
-  const properties = asRecord(record?.properties);
-  const info = asRecord(properties?.info);
-  const part = asRecord(properties?.part);
   return readString(data?.sessionID)
-    ?? readString(form?.sessionID)
-    ?? readString(properties?.sessionID)
-    ?? readString(info?.sessionID)
-    ?? readString(part?.sessionID);
+    ?? readString(form?.sessionID);
 }
 
 export function getOpenCodeToolId(event: unknown): string | undefined {
@@ -112,9 +100,7 @@ export function getOpenCodeToolId(event: unknown): string | undefined {
     const data = asRecord(record?.data);
     return readString(data?.id);
   }
-  const properties = asRecord(record?.properties);
-  const part = asRecord(properties?.part);
-  return readString(part?.callID) ?? readString(part?.id);
+  return undefined;
 }
 
 export function getOpenCodeToolStatus(event: unknown): string | undefined {
@@ -129,10 +115,7 @@ export function getOpenCodeToolStatus(event: unknown): string | undefined {
   if (type === 'session.tool.failed') {
     return 'error';
   }
-  const properties = asRecord(record?.properties);
-  const part = asRecord(properties?.part);
-  const state = asRecord(part?.state);
-  return readString(state?.status);
+  return undefined;
 }
 
 /**
@@ -169,15 +152,14 @@ export function toCodeMuxEvent(event: unknown, context: OpenCodeEventContext): C
   const record = asRecord(event);
   const type = typeof record?.type === 'string' ? record.type : 'unknown';
   if (type === 'server.heartbeat') return [];
-  const properties = asRecord(record?.properties) ?? {};
   const data = asRecord(record?.data) ?? {};
   const eventSessionId = getOpenCodeEventSessionId(event);
   const sessionId = eventSessionId;
   if (isTerminalSessionEvent(type) && sessionId && context.terminalSessionIds?.has(sessionId)) return [];
 
   if (DEBUG_OPENCODE_EVENTS) {
-    const allProps = Object.keys(properties).length > 0 ? (() => { try { return JSON.stringify(properties).slice(0, 1500) } catch { return String(properties) } })() : '(no properties)';
-    process.stderr.write(`[opencode-debug] toCodeMuxEvent type=${type} sessionId=${sessionId ?? 'null'} properties=${allProps}\n`);
+    const allData = Object.keys(data).length > 0 ? (() => { try { return JSON.stringify(data).slice(0, 1500) } catch { return String(data) } })() : '(no data)';
+    process.stderr.write(`[opencode-debug] toCodeMuxEvent type=${type} sessionId=${sessionId ?? 'null'} data=${allData}\n`);
   }
 
   const events: CodeMuxEvent[] = [];
@@ -298,19 +280,22 @@ export function toCodeMuxEvent(event: unknown, context: OpenCodeEventContext): C
         status: 'compacting',
       }, context, sessionId));
       break;
-    case 'session.compaction.ended':
+    case 'session.compaction.ended': {
       if (sessionId && context.compactionBoundarySessionIds?.has(sessionId)) break;
       if (sessionId) context.compactionBoundarySessionIds?.add(sessionId);
+      const usage = context.latestUsage?.current;
+      const preTokens = usage ? usage.input_tokens + usage.cached_input_tokens : 0;
       events.push(buildEnvelope({
         type: 'system_event',
         subtype: 'compact_boundary',
         content: 'Conversation compacted',
         compact_metadata: {
           trigger: readString(data.reason) === 'auto' ? 'auto' : 'manual',
-          pre_tokens: 0,
+          pre_tokens: preTokens,
         },
       }, context, sessionId));
       break;
+    }
     case 'session.compaction.failed':
       events.push(buildEnvelope({
         type: 'system_event',
@@ -345,13 +330,68 @@ export function toCodeMuxEvent(event: unknown, context: OpenCodeEventContext): C
       }, context, sessionId));
       break;
     }
+    case 'session.step.ended':
+    case 'session.usage.updated': {
+      const parsedUsage = parseOpenCodeV2Usage(data.tokens);
+      if (parsedUsage && context.latestUsage) {
+        context.latestUsage.current = parsedUsage;
+      }
+      break;
+    }
+    case 'session.status': {
+      const status = asRecord(data.status);
+      const statusType = readString(status?.type) ?? 'unknown';
+      if (statusType === 'retry') {
+        const retryDelayMs = status!.next ? Math.max(0, Number(status!.next) - Date.now()) : undefined;
+        events.push(buildEnvelope({
+          type: 'system_event',
+          subtype: 'api_retry',
+          attempt: Number(status!.attempt) || 0,
+          max_retries: Number(status!.max_retries) || 5,
+          ...(retryDelayMs !== undefined ? { retry_delay_ms: retryDelayMs } : {}),
+          error_status: Number(status!.error_status) || 429,
+          error: String(status!.message ?? 'Rate limit exceeded'),
+        }, context, sessionId));
+      } else {
+        events.push(buildEnvelope({ type: 'system_event', subtype: statusType, status: statusType }, context, sessionId));
+      }
+      break;
+    }
+    case 'session.idle':
+      events.push(buildTurnFinishedEvent(context, 'completed', sessionId));
+      break;
+    case 'permission.asked': {
+      const permissionType = readString(data.action) ?? readString(data.type) ?? readString(data.permission) ?? 'unknown';
+      const metadata = getOpenCodePermissionMetadata(data);
+      events.push(buildEnvelope({
+        type: 'permission_requested',
+        request_id: readString(data.id) ?? `permission-${context.sequence}`,
+        permission_id: readString(data.id),
+        permission_type: permissionType,
+        description: readString(data.message) ?? readString(data.title) ?? permissionType,
+        ...(metadata ? { metadata } : {}),
+        event_id: context.eventIdFactory(),
+      }, context, sessionId));
+      break;
+    }
+    case 'server.connected':
+      events.push(buildEnvelope({ type: 'system_event', subtype: 'connected', status: 'connected' }, context, sessionId));
+      break;
+    case 'server.disconnected':
+    case 'server.error':
+    case 'disconnect':
+    case 'connection.error': {
+      const error = record?.error ?? data.error ?? record;
+      const errorText = errorMessage(error);
+      events.push(buildTurnErrorEvent(context, 'disconnected', errorText, sessionId));
+      events.push(buildTurnFinishedEvent(context, 'failed', sessionId, errorText));
+      break;
+    }
     case 'session.execution.started':
     case 'session.step.started':
     case 'session.step.first-token':
     case 'session.step.streamed':
-    case 'session.step.ended':
     case 'session.step.failed':
-    case 'session.usage.updated':
     case 'session.inbox.enqueued':
     case 'session.inbox.delivered':
     case 'session.inbox.cancelled':
@@ -361,6 +401,17 @@ export function toCodeMuxEvent(event: unknown, context: OpenCodeEventContext): C
     case 'session.created':
     case 'session.deleted':
     case 'session.forked':
+    case 'session.archived':
+    case 'session.unarchived':
+    case 'session.moved':
+    case 'session.viewed':
+    case 'session.asset.added':
+    case 'session.asset.removed':
+    case 'session.asset.updated':
+    case 'session.shell.started':
+    case 'session.shell.ended':
+    case 'session.skill.activated':
+    case 'session.synthetic':
     case 'session.agent.selected':
     case 'session.model.selected':
     case 'session.metadata.updated':
@@ -390,395 +441,34 @@ export function toCodeMuxEvent(event: unknown, context: OpenCodeEventContext): C
     case 'config.updated':
     case 'mcp.status.changed':
     case 'mcp.resources.changed':
-      break;
-    case 'message.part.updated': {
-      const part = asRecord(properties.part);
-      if (!part) break;
-      const messageId = readString(part.messageID);
-      const partId = readString(part.id);
-      const partType = readString(part.type);
-      // OpenCode stores the compaction marker on the synthetic/user message
-      // that triggered compaction. It is still a control event, not user text.
-      if (messageId && context.userMessageIds?.has(messageId) && partType !== 'compaction') break;
-      if (shouldSuppressCompactionSummaryStream(context, messageId)) break;
-      const partState = partId ? context.streamingParts?.get(partId) : undefined;
-      if (partType === 'text' || partType === 'reasoning') {
-        const finalizedKind = partType === 'reasoning' ? 'thinking' : 'text';
-        if (partState?.buffered) {
-          if (partType === 'reasoning') partState.kind = 'thinking';
-          else if (partType === 'text') partState.kind = 'text';
-          const text = partState.deltaText?.join('') ?? readString(properties.delta) ?? readString(part.text) ?? '';
-          partState.deltaText = [];
-          if (partState.kind === 'thinking') {
-            events.push(buildStreamEvent(context.sessionId, { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } }));
-            if (text) {
-              events.push(buildStreamEvent(context.sessionId, { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: text } }));
-            }
-            events.push(buildStreamEvent(context.sessionId, { type: 'content_block_stop', index: 0 }));
-          }
-          if (messageId) partState.messageId = messageId;
-          finalizeStreamedPart(context, sessionId, partState, messageId ?? '', finalizedKind, text, events);
-          if (context.idleStreamKind && partType === 'text') context.idleStreamKind.kind = 'text';
-        } else if (partState) {
-          // Authoritative part type wins over provisional stream kind.
-          if (partType === 'reasoning') partState.kind = 'thinking';
-          else if (partType === 'text') partState.kind = 'text';
-          // Only emit content_block_stop when this part was actually streamed
-          // (had a content_block_start). part.updated can arrive twice for a
-          // part (start marker + end marker); the start-marker arrival must not
-          // emit a stop without a matching start.
-          if (partState.started) {
-            events.push(buildStreamEvent(context.sessionId, { type: 'content_block_stop', index: partState.index }));
-          }
-          const text = readString(part.text) ?? readString(properties.delta) ?? '';
-          finalizeStreamedPart(context, sessionId, partState, messageId ?? '', finalizedKind, text, events);
-          // Only advance idleStreamKind to 'text' when a text part finalizes.
-          // A reasoning part finalizing does NOT mean subsequent parts are text —
-          // OpenCode may emit multiple reasoning parts within one turn.
-          if (context.idleStreamKind && partType === 'text') {
-            context.idleStreamKind.kind = 'text';
-          }
-          if (context.nextSection && partType === 'reasoning') {
-            context.nextSection.kind = 'idle';
-          }
-        } else {
-          // part.updated arrived before any part.delta for this partID
-          // (OpenCode typically emits part.updated with text="" as a start
-          // marker, then streams part.delta). Pre-create the partState with
-          // the authoritative kind from partType so subsequent part.delta
-          // events stream into the correct block (thinking vs text) instead
-          // of falling back to the unreliable idleStreamKind heuristic.
-          const text = readString(part.text) ?? readString(properties.delta) ?? '';
-          let createdState: StreamingPartState | undefined;
-          if (partId && context.streamingParts) {
-            const index = context.streamingParts.size;
-            const kind = finalizedKind;
-            createdState = { kind, index, started: false };
-            context.streamingParts.set(partId, createdState);
-          }
-          finalizeStreamedPart(context, sessionId, createdState, messageId ?? '', finalizedKind, text, events);
-          // Only advance idleStreamKind to 'text' when a text part is seen.
-          if (context.idleStreamKind && partType === 'text') {
-            context.idleStreamKind.kind = 'text';
-          }
-        }
-      } else if (partType === 'tool') {
-        flushUnfinalizedStreamedParts(context, sessionId, messageId, events);
-        const state = asRecord(part.state);
-        const callId = readString(part.callID) ?? readString(part.id) ?? 'unknown-tool';
-        if (context.terminalToolIds?.has(callId)) break;
-        const toolName = readString(part.tool) ?? 'unknown';
-        const isQuestionTool = toolName === 'question'
-          || toolName === 'request_user_input'
-          || toolName === 'AskUserQuestion'
-          || toolName === 'askUserQuestion'
-          || toolName === 'ask_user_question';
-        const status = readString(state?.status);
-        if (status === 'pending' || status === 'running') {
-          if (isQuestionTool) break;
-          events.push(buildToolStartedEvent(context, callId, toolName, asRecord(state?.input) ?? {}));
-        } else if (status === 'completed' || status === 'error') {
-          const rawOutput = status === 'completed' ? state?.output : state?.error;
-          const output = serializeToolValue(rawOutput ?? (status === 'error' ? 'OpenCode tool failed' : ''));
-          events.push(buildToolFinishedEvent(context, callId, output, status === 'error'));
-        }
-      } else if (partType === 'subtask') {
-        flushUnfinalizedStreamedParts(context, sessionId, messageId, events);
-        const prompt = readString(part.prompt) ?? '';
-        const description = readString(part.description) ?? '';
-        const agent = readString(part.agent) ?? '';
-        const callId = readString(part.id) ?? `subtask-${context.turnId}-${context.sequence}`;
-        if (prompt || description) {
-          events.push(buildToolStartedEvent(context, callId, 'Task', { prompt, description, agent }));
-        }
-      } else if (partType === 'compaction') {
-        if (sessionId && context.compactionBoundarySessionIds?.has(sessionId)) break;
-        if (sessionId) context.compactionBoundarySessionIds?.add(sessionId);
-        const auto = part.auto === true;
-        const overflow = part.overflow === true;
-        events.push(buildEnvelope({
-          type: 'system_event',
-          subtype: 'compact_boundary',
-          content: 'Conversation compacted',
-          compact_metadata: {
-            trigger: auto ? 'auto' : 'manual',
-            pre_tokens: 0,
-            overflow,
-          },
-        }, context, sessionId));
-      } else if (partType === 'patch') {
-        // Patch parts are reflected in tool_started/tool_finished; turn artifacts
-        // are synthesized from mutation tools instead of git diffs.
-      }
-      break;
-    }
-    case 'message.part.delta': {
-      const partId = readString(properties.partID);
-      const messageId = readString(properties.messageID);
-      const field = readString(properties.field);
-      const delta = readString(properties.delta);
-      if (shouldSuppressCompactionSummaryStream(context, messageId)) break;
-      if (!partId || !field || !delta || !context.streamingParts) break;
-
-      const resolveStreamKind = (): 'thinking' | 'text' => {
-        if (field === 'reasoning') return 'thinking';
-        const sectionKind = context.nextSection?.kind;
-        if (sectionKind === 'reasoning') return 'thinking';
-        if (sectionKind === 'text') return 'text';
-        // field=text without session.next.*: OpenCode uses the same field for
-        // reasoning and answer. Prefer thinking until a reasoning part completes.
-        return context.idleStreamKind?.kind === 'text' ? 'text' : 'thinking';
-      };
-
-      const deltaMessageId = readString(properties.messageID);
-      let partState = context.streamingParts.get(partId);
-      if (partState?.streamedByNext) break;
-      // When session.next.reasoning is active, field=reasoning is redundant.
-      if (field === 'reasoning' && context.nextSection?.kind === 'reasoning') break;
-
-      const streamKind = partState?.kind ?? resolveStreamKind();
-      if (!partState) {
-        const index = context.streamingParts.size;
-        partState = { kind: streamKind, index, started: false, ...(deltaMessageId ? { messageId: deltaMessageId } : {}) };
-        context.streamingParts.set(partId, partState);
-      } else if (partState.buffered) {
-        partState.deltaText!.push(delta);
-        break;
-      }
-
-      if (deltaMessageId) {
-        partState.messageId = deltaMessageId;
-      }
-
-      if (!partState.started) {
-        partState.started = true;
-        events.push(buildStreamEvent(context.sessionId, {
-          type: 'content_block_start',
-          index: partState.index,
-          content_block: partState.kind === 'thinking'
-            ? { type: 'thinking', thinking: '' }
-            : { type: 'text', text: '' },
-        }));
-      }
-      partState.streamedText = (partState.streamedText ?? '') + delta;
-      events.push(buildStreamEvent(context.sessionId, {
-        type: 'content_block_delta',
-        index: partState.index,
-        delta: partState.kind === 'thinking'
-          ? { type: 'thinking_delta', thinking: delta }
-          : { type: 'text_delta', text: delta },
-      }));
-      break;
-    }
-    case 'message.updated': {
-      const info = asRecord(properties.info);
-      const error = asRecord(info?.error);
-      if (error) events.push(...buildFailureEvents(context, error, sessionId));
-      break;
-    }
-    case 'session.updated':
-    case 'session.diff':
-      break;
-    case 'session.next.compaction.started':
-      events.push(buildEnvelope({
-        type: 'system_event',
-        subtype: 'status',
-        status: 'compacting',
-      }, context, sessionId));
-      break;
-    case 'session.next.compaction.ended':
-      if (sessionId && context.compactionBoundarySessionIds?.has(sessionId)) break;
-      if (sessionId) context.compactionBoundarySessionIds?.add(sessionId);
-      events.push(buildEnvelope({
-        type: 'system_event',
-        subtype: 'compact_boundary',
-        content: 'Conversation compacted',
-        compact_metadata: {
-          trigger: readString(properties.reason) === 'auto' ? 'auto' : 'manual',
-          pre_tokens: 0,
-        },
-      }, context, sessionId));
-      break;
-    case 'session.compacted':
-      // Some OpenCode versions only publish this notification and omit the
-      // compaction part. Emit the boundary here, while deduplicating the
-      // versions that publish both events.
-      if (sessionId && context.compactionBoundarySessionIds?.has(sessionId)) break;
-      if (sessionId) context.compactionBoundarySessionIds?.add(sessionId);
-      events.push(buildEnvelope({
-        type: 'system_event',
-        subtype: 'compact_boundary',
-        content: 'Conversation compacted',
-        compact_metadata: {
-          trigger: readString(properties.reason) === 'auto' || properties.auto === true ? 'auto' : 'manual',
-          pre_tokens: readNumber(properties.pre_tokens) ?? readNumber(properties.preTokens) ?? 0,
-          ...(properties.overflow === true ? { overflow: true } : {}),
-        },
-      }, context, sessionId));
-      break;
-    case 'file.edited':
-    case 'file.watcher.updated':
-      // These notifications contain no diff content. Turn artifacts are
-      // synthesized from mutation tool events instead of git diffs.
-      break;
-    case 'session.status': {
-      const status = asRecord(data.status) ?? asRecord(properties.status);
-      const statusType = readString(status?.type) ?? 'unknown';
-      if (statusType === 'retry') {
-        const retryDelayMs = status!.next ? Math.max(0, Number(status!.next) - Date.now()) : undefined;
-        events.push(buildEnvelope({
-          type: 'system_event',
-          subtype: 'api_retry',
-          attempt: Number(status!.attempt) || 0,
-          max_retries: Number(status!.max_retries) || 5,
-          ...(retryDelayMs !== undefined ? { retry_delay_ms: retryDelayMs } : {}),
-          error_status: Number(status!.error_status) || 429,
-          error: String(status!.message ?? 'Rate limit exceeded'),
-        }, context, sessionId));
-      } else {
-        events.push(buildEnvelope({ type: 'system_event', subtype: statusType, status: statusType }, context, sessionId));
-      }
-      break;
-    }
-    case 'session.idle':
-      events.push(buildTurnFinishedEvent(context, 'completed', sessionId));
-      break;
-    case 'session.error': {
-      const error = properties.error ?? properties;
-      const outcome = isInterruptedError(error) ? 'interrupted' : 'failed';
-      const errorText = errorMessage(error);
-      const isTimeout = isTimeoutError(error);
-      const isProviderQuota = isProviderQuotaError(error);
-      process.stderr.write(`[opencode-task] toCodeMuxEvent session.error sessionId=${sessionId ?? 'null'} outcome=${outcome} error=${errorText} isInterrupted=${isInterruptedError(error)} isTimeout=${isTimeout} isProviderQuota=${isProviderQuota}\n`);
-      events.push(buildTurnErrorEvent(context, isTimeout ? 'timeout' : isProviderQuota ? 'provider_quota' : outcome, errorText, sessionId));
-      events.push(buildTurnFinishedEvent(context, outcome, sessionId, errorText));
-      break;
-    }
-    case 'session.next.reasoning.started': {
-      const reasoningID = readString(properties.reasoningID);
-      const assistantMessageId = readString(properties.assistantMessageID);
-      if (shouldSuppressCompactionSummaryStream(context, assistantMessageId)) break;
-      if (reasoningID && context.streamingParts) {
-        const index = context.streamingParts.size;
-        context.streamingParts.set(reasoningID, { kind: 'thinking', index, started: false, streamedByNext: true });
-      }
-      if (context.nextSection) context.nextSection.kind = 'reasoning';
-      break;
-    }
-    case 'session.next.reasoning.delta': {
-      const deltaReasoningID = readString(properties.reasoningID);
-      const assistantMessageId = readString(properties.assistantMessageID);
-      if (shouldSuppressCompactionSummaryStream(context, assistantMessageId)) break;
-      const deltaText = readString(properties.delta);
-      if (deltaReasoningID && deltaText && context.streamingParts) {
-        let partState = context.streamingParts.get(deltaReasoningID);
-        if (!partState) {
-          const index = context.streamingParts.size;
-          partState = { kind: 'thinking', index, started: false, streamedByNext: true };
-          context.streamingParts.set(deltaReasoningID, partState);
-        } else if (partState.buffered) {
-          partState.index = context.streamingParts.size;
-          partState.buffered = undefined;
-          partState.deltaText = [];
-          partState.kind = 'thinking';
-          partState.streamedByNext = true;
-        } else if (partState.kind === 'text') {
-          // Was optimistically streamed as text; reclassify as thinking for subsequent deltas.
-          partState.kind = 'thinking';
-          partState.streamedByNext = true;
-        }
-        if (!partState.started) {
-          partState.started = true;
-          events.push(buildStreamEvent(context.sessionId, {
-            type: 'content_block_start',
-            index: partState.index,
-            content_block: { type: 'thinking', thinking: '' },
-          }));
-        }
-        partState.streamedText = (partState.streamedText ?? '') + deltaText;
-        events.push(buildStreamEvent(context.sessionId, {
-          type: 'content_block_delta',
-          index: partState.index,
-          delta: { type: 'thinking_delta', thinking: deltaText },
-        }));
-      }
-      break;
-    }
-    case 'session.next.reasoning.ended':
-      break;
-    case 'session.next.text.started': {
-      if (context.nextSection) context.nextSection.kind = 'text';
-      break;
-    }
-    case 'session.next.text.ended':
-      if (context.nextSection) context.nextSection.kind = 'idle';
-      break;
-    case 'permission.updated':
-    case 'permission.asked': {
-      const payload = Object.keys(data).length > 0 ? data : properties;
-      const permissionType = readString(payload.action) ?? readString(payload.type) ?? readString(payload.permission) ?? 'unknown';
-      const metadata = getOpenCodePermissionMetadata(payload);
-      events.push(buildEnvelope({
-        type: 'permission_requested',
-        request_id: readString(payload.id) ?? `permission-${context.sequence}`,
-        permission_id: readString(payload.id),
-        permission_type: permissionType,
-        description: readString(payload.message) ?? readString(payload.title) ?? permissionType,
-        ...(metadata ? { metadata } : {}),
-        event_id: context.eventIdFactory(),
-      }, context, sessionId));
-      break;
-    }
-    case 'question.asked': {
-      const questions = readArray(properties.questions);
-      if (questions && questions.length > 0) {
-        events.push(buildEnvelope({
-          type: 'user_input_requested',
-          tool_use_id: readString(properties.id) ?? `question-${context.sequence}`,
-          questions: questions.map((q: unknown) => {
-            const qr = asRecord(q);
-            const options = Array.isArray(qr?.options) ? (qr.options as Array<Record<string, unknown>>).map((opt) => ({
-              label: String(opt.label ?? ''),
-              ...(opt.description ? { description: String(opt.description) } : {}),
-            })) : [];
-            return {
-              question: readString(qr?.question) ?? '',
-              header: readString(qr?.header),
-              options,
-              multiSelect: qr?.multiple === true,
-            };
-          }),
-          event_id: context.eventIdFactory(),
-        }, context, sessionId));
-      }
-      break;
-    }
-    case 'server.connected':
-      events.push(buildEnvelope({ type: 'system_event', subtype: 'connected', status: 'connected' }, context, sessionId));
-      break;
-    case 'server.retry': {
-      const retryError = properties.error;
-      const errorStr = errorMessage(retryError);
-      if (DEBUG_OPENCODE_EVENTS) {
-        process.stderr.write(`[opencode-debug] toCodeMuxEvent server.retry error=${errorStr} attempt=${properties.attempt} maxRetries=${properties.maxRetries} retryDelayMs=${properties.retryDelayMs}\n`);
-      }
-      events.push(buildEnvelope({ type: 'system_event', subtype: 'retrying', status: 'retrying', ...(retryError !== undefined ? { error: errorStr } : {}) }, context, sessionId));
-      break;
-    }
-    case 'server.disconnected':
-    case 'server.error':
-    case 'disconnect':
-    case 'connection.error': {
-      const error = record?.error ?? properties.error ?? record;
-      const errorText = errorMessage(error);
-      events.push(buildTurnErrorEvent(context, 'disconnected', errorText, sessionId));
-      events.push(buildTurnFinishedEvent(context, 'failed', sessionId, errorText));
-      break;
-    }
-    case 'session.interrupted':
-    case 'session.aborted':
-      process.stderr.write(`[opencode-task] toCodeMuxEvent ${type} sessionId=${sessionId ?? 'null'}\n`);
-      events.push(buildTurnFinishedEvent(context, 'interrupted', sessionId, 'OpenCode session interrupted by user'));
+    case 'filesystem.changed':
+    case 'vcs.branch.updated':
+    case 'worktree.resolved':
+    case 'worktree.updated':
+    case 'credential.switched':
+    case 'credential.updated':
+    case 'env_secret.updated':
+    case 'experimental.job.updated':
+    case 'experimental.mcp.event':
+    case 'experimental.push.updated':
+    case 'installation.update-available':
+    case 'installation.updated':
+    case 'location.shutdown':
+    case 'pty.created':
+    case 'pty.deleted':
+    case 'pty.exited':
+    case 'pty.updated':
+    case 'persistent-pty.added':
+    case 'persistent-pty.removed':
+    case 'persistent-pty.updated':
+    case 'project.updated':
+    case 'shell.created':
+    case 'shell.deleted':
+    case 'shell.exited':
+    case 'tui.command.execute':
+    case 'tui.prompt.append':
+    case 'tui.session.select':
+    case 'tui.toast.show':
       break;
     default:
       events.push(buildEnvelope({ type: 'diagnostic', subtype: 'unknown_event', event_type: type }, context, sessionId));
@@ -826,24 +516,36 @@ function buildTurnFinishedEvent(
   sessionId?: string,
   reason?: string,
 ): CodeMuxEvent {
+  const usage = context.latestUsage?.current;
   return {
     type: 'turn_finished',
     session_id: context.sessionId,
     outcome,
     ...(reason ? { reason } : {}),
+    ...(usage ? { usage } : {}),
     duration_ms: context.durationMs ?? 0,
     event_id: context.eventIdFactory(),
     ...routingMetadata(context, sessionId),
   };
 }
 
-function buildFailureEvents(context: OpenCodeEventContext, error: unknown, sessionId?: string): CodeMuxEvent[] {
-  const outcome = isInterruptedError(error) ? 'interrupted' : 'failed';
-  const message = errorMessage(error);
-  return [
-    buildTurnErrorEvent(context, isTimeoutError(error) ? 'timeout' : outcome, message, sessionId),
-    buildTurnFinishedEvent(context, outcome, sessionId, message),
-  ];
+function parseOpenCodeV2Usage(tokens: unknown): OpenCodeTurnUsage | null {
+  const record = asRecord(tokens);
+  if (!record) return null;
+  const input = readNumber(record.input);
+  const output = readNumber(record.output);
+  const reasoning = readNumber(record.reasoning);
+  const cache = asRecord(record.cache);
+  const cacheRead = readNumber(cache?.read);
+  if (input === undefined && output === undefined && reasoning === undefined && cacheRead === undefined) {
+    return null;
+  }
+  return {
+    input_tokens: input ?? 0,
+    output_tokens: output ?? 0,
+    cached_input_tokens: cacheRead ?? 0,
+    reasoning_output_tokens: reasoning ?? 0,
+  };
 }
 
 function buildTurnErrorEvent(
@@ -982,7 +684,7 @@ function shouldSuppressCompactionSummaryStream(
 }
 
 export function isOpenCodeSessionScopedEvent(type: string): boolean {
-  return type.startsWith('session.') || type.startsWith('message.') || type.startsWith('tool.') || type.startsWith('permission.');
+  return type.startsWith('session.') || type.startsWith('permission.');
 }
 
 export function isTerminalOpenCodeEvent(type: string): boolean {
@@ -990,9 +692,6 @@ export function isTerminalOpenCodeEvent(type: string): boolean {
     || type === 'session.execution.succeeded'
     || type === 'session.execution.failed'
     || type === 'session.execution.interrupted'
-    || type === 'session.error'
-    || type === 'session.interrupted'
-    || type === 'session.aborted'
     || type === 'server.disconnected'
     || type === 'server.error'
     || type === 'disconnect'

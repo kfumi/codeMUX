@@ -1,7 +1,6 @@
 import type { SubagentObservation } from './claudeSubagentObservations.js';
 import {
   toCodeMuxEvent,
-  type NextSectionKind,
   type OpenCodeEventContext,
   type StreamingPartState,
 } from './opencodeEvents.js';
@@ -100,12 +99,10 @@ export function observeOpenCodeTaskToolPart(part: Record<string, unknown>): Open
 export type OpenCodeChildProjectionState = {
   streamingParts: Map<string, StreamingPartState>;
   toolNamesById: Map<string, string>;
-  nextSection: { kind: NextSectionKind };
-  idleStreamKind: { kind: 'thinking' | 'text' };
   /** Child user-message ids; their text parts must not render as child speech. */
   userMessageIds: Set<string>;
   assistantMessageIds: Set<string>;
-  /** Assistant message id → provider `modelID`, recorded from `message.updated`. */
+  /** Assistant message id → provider `model.id`, recorded from `session.step.started`. */
   assistantMessageModels: Map<string, string>;
   compactionSummaryMessageIds: Set<string>;
   assistantMessageIdsBeforeCompaction: Set<string>;
@@ -116,8 +113,6 @@ export function createOpenCodeChildProjectionState(): OpenCodeChildProjectionSta
   return {
     streamingParts: new Map(),
     toolNamesById: new Map(),
-    nextSection: { kind: 'idle' },
-    idleStreamKind: { kind: 'thinking' },
     userMessageIds: new Set(),
     assistantMessageIds: new Set(),
     assistantMessageModels: new Map(),
@@ -151,8 +146,6 @@ export function projectOpenCodeChildEvent(
     eventIdFactory: io.eventIdFactory,
     streamingParts: childState.streamingParts,
     toolNamesById: childState.toolNamesById,
-    nextSection: childState.nextSection,
-    idleStreamKind: childState.idleStreamKind,
     userMessageIds: childState.userMessageIds,
     assistantMessageIds: childState.assistantMessageIds,
     compactionSummaryMessageIds: childState.compactionSummaryMessageIds,
@@ -182,27 +175,12 @@ export function projectOpenCodeChildEvent(
 function trackChildMessageRoles(event: unknown, childState: OpenCodeChildProjectionState): void {
   const record = asRecord(event);
   const type = readString(record?.type);
-  if (type === 'session.step.started') {
-    const data = asRecord(record?.data);
-    const messageId = readString(data?.assistantMessageID);
-    const modelId = readString(asRecord(data?.model)?.id);
-    if (messageId) {
-      childState.assistantMessageIds.add(messageId);
-      if (modelId) childState.assistantMessageModels.set(messageId, modelId);
-    }
-    return;
-  }
-  if (type !== 'message.updated') return;
-  const info = asRecord(asRecord(record?.properties)?.info);
-  const messageId = readString(info?.id);
-  const role = readString(info?.role);
-  if (!messageId) return;
-  if (role === 'user') childState.userMessageIds.add(messageId);
-  if (role === 'assistant') {
+  if (type !== 'session.step.started') return;
+  const data = asRecord(record?.data);
+  const messageId = readString(data?.assistantMessageID);
+  const modelId = readString(asRecord(data?.model)?.id);
+  if (messageId) {
     childState.assistantMessageIds.add(messageId);
-    // Bare `modelID` is what the parent path projects and what the Rust history
-    // reader reads; `providerID` is deliberately not folded into the value.
-    const modelId = readString(info?.modelID);
     if (modelId) childState.assistantMessageModels.set(messageId, modelId);
   }
 }

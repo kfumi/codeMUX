@@ -1,7 +1,7 @@
 # OpenCode 2.0 接入升级设计
 
 - **日期**：2026-12-20
-- **状态**：Draft（待确认）
+- **状态**：Implemented（已完成）
 - **关联计划**：[2026-12-20-opencode-2-upgrade.md](../plans/2026-12-20-opencode-2-upgrade.md)
 - **前序设计**：[2026-07-12-opencode-sdk-agent.md](2026-07-12-opencode-sdk-agent.md)、[2026-08-05-codemux-managed-sdk-runtime.md](2026-08-05-codemux-managed-sdk-runtime.md)、[ADR 0017](../adr/0017-opencode-free-models-virtual-provider.md)
 

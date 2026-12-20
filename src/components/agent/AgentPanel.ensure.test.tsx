@@ -12,11 +12,25 @@ import type { ModelProvider } from '../../types/provider';
 import { AgentPanel } from './AgentPanel';
 import type { AgentModelSelectorProps } from './AgentModelSelector';
 
-const { codeMuxThreadRenderMock, ensureSessionMock, updateProviderMock, updateReasoningEffortMock } = vi.hoisted(() => ({
+const {
+  codeMuxThreadRenderMock,
+  ensureSessionMock,
+  updateProviderMock,
+  updateReasoningEffortMock,
+  installRuntimeMock,
+} = vi.hoisted(() => ({
   codeMuxThreadRenderMock: vi.fn(),
   ensureSessionMock: vi.fn(() => Promise.resolve()),
   updateProviderMock: vi.fn(() => Promise.resolve()),
   updateReasoningEffortMock: vi.fn(() => Promise.resolve()),
+  installRuntimeMock: vi.fn(() => Promise.resolve({
+    provider: 'opencode',
+    label: 'OpenCode',
+    installedVersion: '2.6.6',
+    previousVersion: '1.19.6',
+    installPath: '/runtimes/opencode/2.6.6',
+    switched: true,
+  })),
 }));
 
 vi.mock('../../lib/facades/daemon-facade', () => ({
@@ -30,6 +44,12 @@ vi.mock('../../lib/facades/daemon-facade', () => ({
       ensureAgent: ensureSessionMock,
       updateProvider: updateProviderMock,
       updateReasoningEffort: updateReasoningEffortMock,
+    },
+    runtime: {
+      install: installRuntimeMock,
+    },
+    provider: {
+      fetchOpenCodeFreeModels: vi.fn(() => Promise.resolve([])),
     },
     timeline: {
       get: vi.fn(() => Promise.resolve({ events: [], hasMore: false })),
@@ -311,6 +331,34 @@ describe('AgentPanel session bootstrapping', () => {
 
     await waitFor(() => {
       expect(updateReasoningEffortMock).toHaveBeenCalledWith('session-running', 'high');
+    });
+  });
+
+  it('shows OpenCode 2.x upgrade banner on compatibility_failed and installs on click', async () => {
+    installRuntimeMock.mockClear();
+    ensureSessionMock
+      .mockRejectedValueOnce(new Error('[compatibility_failed] 当前已安装的 OpenCode 1.19.6 为 1.x 旧版本，与新版 CodeMUX 不兼容，请升级到 OpenCode 2.x'))
+      .mockResolvedValueOnce(undefined);
+    useSessionStore.setState((state) => ({
+      ...state,
+      sessions: state.sessions.map((session) => ({
+        ...session,
+        agent_kind: 'opencode',
+      })),
+    }));
+    useAgentStore.setState({ isRunning: { 'session-running': false } });
+
+    render(<AgentPanel sessionId="session-running" />);
+
+    const upgradeButton = await screen.findByRole('button', { name: '升级到 OpenCode 2.x' });
+    expect(screen.getByRole('alert').textContent).toContain('OpenCode 1.19.6');
+
+    fireEvent.click(upgradeButton);
+    await waitFor(() => {
+      expect(installRuntimeMock).toHaveBeenCalledWith('opencode');
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).toBeNull();
     });
   });
 

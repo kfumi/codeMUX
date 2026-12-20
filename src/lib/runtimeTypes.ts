@@ -143,3 +143,16 @@ export interface RuntimeInstallProgressEvent {
   provider: RuntimeProvider;
   progress: RuntimeInstallProgress;
 }
+
+/** 识别后端返回的 OpenCode 1.x 不兼容错误（携带 `[compatibility_failed]` 前缀或兼容提示）。 */
+export function isOpenCodeCompatibilityError(error: unknown): boolean {
+  const text = error instanceof Error ? error.message : String(error ?? '');
+  return text.includes('[compatibility_failed]')
+    || (text.includes('OpenCode') && text.includes('1.x') && text.includes('2.x'));
+}
+
+/** 去除 `[compatibility_failed] ` 等结构化错误种类前缀，返回用户可读文案。 */
+export function stripRuntimeErrorKindPrefix(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error ?? '');
+  return text.replace(/^\[[a-z_]+\]\s*/i, '').trim();
+}

@@ -183,7 +183,7 @@ describe('OpenCodeRuntime', () => {
     }).process.stderr;
     const stderrWrite = vi.spyOn(stderr, 'write').mockImplementation(() => true);
     try {
-      onEvent({ type: 'server.heartbeat', properties: {} });
+      onEvent({ type: 'server.heartbeat', data: {} });
 
       expect(emitted).toEqual([]);
       expect(stderrWrite).not.toHaveBeenCalled();
@@ -218,11 +218,13 @@ describe('OpenCodeRuntime', () => {
 
     onEvent({
       type: 'permission.asked',
-      properties: {
+      data: {
         id: 'permission-auto-1',
         sessionID: 'opencode-new',
-        permission: 'bash',
-        title: 'Run command',
+        action: 'bash',
+        resources: [],
+        save: [],
+        message: 'Run command',
       },
     });
     await flushAsync();
@@ -270,11 +272,14 @@ describe('OpenCodeRuntime', () => {
 
     await runtime.start();
     onEvent({
-      type: 'question.asked',
-      properties: {
-        id: 'question-1',
-        sessionID: 'opencode-new',
-        questions: [{ question: '继续吗？', multiple: true, options: [{ label: '继续' }] }],
+      type: 'form.created',
+      data: {
+        form: {
+          id: 'question-1',
+          sessionID: 'opencode-new',
+          title: '继续吗？',
+          fields: [{ id: 'q1', label: '继续吗？', multiple: true, options: [{ label: '继续' }] }],
+        },
       },
     });
     await runtime.respondToQuestion('question-1', [['继续']]);
@@ -313,11 +318,14 @@ describe('OpenCodeRuntime', () => {
 
     await runtime.start();
     onEvent({
-      type: 'question.asked',
-      properties: {
-        id: 'question-1',
-        sessionID: 'opencode-new',
-        questions: [{ question: '继续吗？', multiple: true, options: [{ label: '继续' }] }],
+      type: 'form.created',
+      data: {
+        form: {
+          id: 'question-1',
+          sessionID: 'opencode-new',
+          title: '继续吗？',
+          fields: [{ id: 'q1', label: '继续吗？', multiple: true, options: [{ label: '继续' }] }],
+        },
       },
     });
     await runtime.respondToQuestion('question-1', [['__cancelled__']]);
@@ -326,6 +334,7 @@ describe('OpenCodeRuntime', () => {
       sessionId: 'opencode-new',
       requestId: 'question-1',
       answers: [[ASK_USER_QUESTION_IGNORED_MESSAGE]],
+      answerMap: { q1: ASK_USER_QUESTION_IGNORED_MESSAGE },
       directory: 'D:/workspace/demo',
     });
     expect(emitted.at(-1)).toMatchObject({
@@ -349,25 +358,29 @@ describe('OpenCodeRuntime', () => {
 
     await runtime.start();
     onEvent({
-      type: 'message.part.updated',
-      properties: {
+      type: 'session.tool.input.started',
+      data: {
         sessionID: 'opencode-new',
-        part: {
-          id: 'task-1', messageID: 'message-1', type: 'subtask',
-          prompt: '检查测试', description: '检查测试', agent: 'explore',
-        },
+        assistantMessageID: 'message-1',
+        id: 'task-1',
+        name: 'Task',
       },
     });
-    onEvent({ type: 'session.idle', properties: { sessionID: 'opencode-new' } });
+    onEvent({
+      type: 'session.tool.called',
+      data: {
+        sessionID: 'opencode-new',
+        assistantMessageID: 'message-1',
+        id: 'task-1',
+        input: { prompt: '检查测试', description: '检查测试', subagent_type: 'explore' },
+      },
+    });
+    onEvent({ type: 'session.execution.succeeded', data: { sessionID: 'opencode-new' } });
 
-    // The subtask part now also declares a subagent track (upsert + prompt
-    // timeline entry) alongside the parent Task card and terminal outcome.
     expect(emitted.map((event) => event.type)).toEqual([
-      'subagent_upsert', 'subagent_timeline', 'tool_started', 'tool_finished', 'turn_finished',
+      'tool_started', 'tool_finished', 'turn_finished',
     ]);
-    // Subagent events carry event_id instead of a parent-timeline sequence;
-    // parent-path events keep their 0..n sequencing.
-    expect(emitted.filter((event) => !String(event.type).startsWith('subagent_')).map((event) => event.sequence)).toEqual([0, 1, 2]);
+    expect(emitted.map((event) => event.sequence)).toEqual([0, 1, 2]);
     await runtime.shutdown();
   });
 
@@ -385,35 +398,42 @@ describe('OpenCodeRuntime', () => {
     });
 
     await runtime.start();
-    // Parent announces the task; the tool part binds the child session.
+    // Parent announces the task; tool progress binds the child session.
     onEvent({
-      type: 'message.part.updated',
-      properties: {
+      type: 'session.tool.input.started',
+      data: {
         sessionID: 'opencode-new',
-        part: {
-          id: 'task-1', messageID: 'message-1', type: 'subtask',
-          prompt: '检查测试', description: '检查测试', agent: 'explore',
-        },
+        assistantMessageID: 'message-1',
+        id: 'task-1',
+        name: 'Task',
       },
     });
     onEvent({
-      type: 'message.part.updated',
-      properties: {
+      type: 'session.tool.called',
+      data: {
         sessionID: 'opencode-new',
-        part: {
-          type: 'tool', tool: 'Task', callID: 'task-1', messageID: 'message-1',
-          state: { status: 'running', input: {}, metadata: { sessionId: 'child-session-1' } },
-        },
+        assistantMessageID: 'message-1',
+        id: 'task-1',
+        input: { prompt: '检查测试', description: '检查测试', subagent_type: 'explore' },
       },
     });
-    // Child session streams text.
     onEvent({
-      type: 'message.part.delta',
-      properties: { sessionID: 'child-session-1', partID: 'p1', messageID: 'cm1', field: 'text', delta: '正在检查' },
+      type: 'session.tool.progress',
+      data: {
+        sessionID: 'opencode-new',
+        assistantMessageID: 'message-1',
+        id: 'task-1',
+        metadata: { sessionId: 'child-session-1' },
+      },
+    });
+    // Child session streams reasoning/text.
+    onEvent({
+      type: 'session.reasoning.delta',
+      data: { sessionID: 'child-session-1', assistantMessageID: 'cm1', ordinal: 0, delta: '正在检查' },
     });
     // Child finishes; the parent turn may now complete.
-    onEvent({ type: 'session.idle', properties: { sessionID: 'child-session-1' } });
-    onEvent({ type: 'session.idle', properties: { sessionID: 'opencode-new' } });
+    onEvent({ type: 'session.execution.succeeded', data: { sessionID: 'child-session-1' } });
+    onEvent({ type: 'session.execution.succeeded', data: { sessionID: 'opencode-new' } });
 
     const subagentEvents = emitted.filter((event) => String(event.type).startsWith('subagent_'));
     const upserts = subagentEvents.filter((event) => event.type === 'subagent_upsert');
@@ -452,23 +472,22 @@ describe('OpenCodeRuntime', () => {
 
     await runtime.start();
     onEvent({
-      type: 'message.part.updated',
-      properties: {
+      type: 'session.tool.input.started',
+      data: {
         sessionID: 'opencode-new',
-        part: {
-          id: 'task-1', messageID: 'message-1', type: 'subtask',
-          prompt: '检查测试', description: '检查测试', agent: 'explore',
-        },
+        assistantMessageID: 'message-1',
+        id: 'task-1',
+        name: 'Task',
       },
     });
     onEvent({
-      type: 'message.part.updated',
-      properties: {
+      type: 'session.tool.called',
+      data: {
         sessionID: 'opencode-new',
-        part: {
-          type: 'tool', tool: 'Task', callID: 'task-1', messageID: 'message-1',
-          state: { status: 'running', input: {}, metadata: { sessionId: 'child-session-1' } },
-        },
+        assistantMessageID: 'message-1',
+        id: 'task-1',
+        input: { prompt: '检查测试', description: '检查测试', subagent_type: 'explore' },
+        metadata: { sessionId: 'child-session-1' },
       },
     });
 
@@ -527,25 +546,28 @@ describe('OpenCodeRuntime', () => {
       await runtime.start();
       const sendPromise = runtime.sendInput('delegate research');
       onEvent({
-        type: 'message.part.updated',
-        properties: {
+        type: 'session.tool.input.started',
+        data: {
           sessionID: 'opencode-new',
-          part: {
-            type: 'tool',
-            tool: 'Task',
-            callID: 'task-1',
-            state: {
-              status: 'running',
-              input: {},
-              metadata: { parentSessionId: 'opencode-new', sessionId: 'child-session-1' },
-            },
-          },
+          assistantMessageID: 'msg-1',
+          id: 'task-1',
+          name: 'Task',
         },
       });
-      onEvent({ type: 'session.idle', properties: { sessionID: 'opencode-new' } });
+      onEvent({
+        type: 'session.tool.called',
+        data: {
+          sessionID: 'opencode-new',
+          assistantMessageID: 'msg-1',
+          id: 'task-1',
+          input: {},
+          metadata: { parentSessionId: 'opencode-new', sessionId: 'child-session-1' },
+        },
+      });
+      onEvent({ type: 'session.idle', data: { sessionID: 'opencode-new' } });
       onEvent({
         type: 'session.status',
-        properties: {
+        data: {
           sessionID: 'child-session-1',
           status: {
             type: 'retry',
@@ -577,7 +599,7 @@ describe('OpenCodeRuntime', () => {
           expect.objectContaining({ type: 'turn_finished', outcome: 'completed' }),
         ]));
       } finally {
-        onEvent({ type: 'session.interrupted', properties: { sessionID: 'opencode-new' } });
+        onEvent({ type: 'session.execution.interrupted', data: { sessionID: 'opencode-new' } });
         await sendPromise;
       }
     } finally {
@@ -603,12 +625,12 @@ describe('OpenCodeRuntime', () => {
       await vi.advanceTimersByTimeAsync(20);
       onEvent({
         type: 'session.status',
-        properties: { sessionID: 'opencode-new', status: { type: 'busy' } },
+        data: { sessionID: 'opencode-new', status: { type: 'busy' } },
       });
       await vi.advanceTimersByTimeAsync(10);
 
       expect(client.abort).not.toHaveBeenCalled();
-      onEvent({ type: 'session.idle', properties: { sessionID: 'opencode-new' } });
+      onEvent({ type: 'session.idle', data: { sessionID: 'opencode-new' } });
       await sendPromise;
     } finally {
       vi.useRealTimers();
@@ -635,14 +657,14 @@ describe('OpenCodeRuntime', () => {
       const sendPromise = runtime.sendInput('hello');
       onEvent({
         type: 'permission.asked',
-        properties: { id: 'perm-1', sessionID: 'opencode-new', type: 'write', title: 'edit file' },
+        data: { id: 'perm-1', sessionID: 'opencode-new', action: 'write', resources: [], save: [], message: 'edit file' },
       });
 
       await vi.advanceTimersByTimeAsync(2000);
       expect(client.abort).not.toHaveBeenCalled();
       expect(emitted.some((event) => (event as { type?: string }).type === 'turn_finished')).toBe(false);
 
-      onEvent({ type: 'session.idle', properties: { sessionID: 'opencode-new' } });
+      onEvent({ type: 'session.idle', data: { sessionID: 'opencode-new' } });
       await sendPromise;
     } finally {
       vi.useRealTimers();
@@ -670,15 +692,21 @@ describe('OpenCodeRuntime', () => {
       // A long-running tool starts. This is the scenario where a build/install
       // produces no SSE progress for far longer than the idle window.
       onEvent({
-        type: 'message.part.updated',
-        properties: {
+        type: 'session.tool.input.started',
+        data: {
           sessionID: 'opencode-new',
-          part: {
-            type: 'tool',
-            tool: 'bash',
-            callID: 'call-1',
-            state: { status: 'running', input: { command: 'cargo build' } },
-          },
+          assistantMessageID: 'msg-1',
+          id: 'call-1',
+          name: 'bash',
+        },
+      });
+      onEvent({
+        type: 'session.tool.called',
+        data: {
+          sessionID: 'opencode-new',
+          assistantMessageID: 'msg-1',
+          id: 'call-1',
+          input: { command: 'cargo build' },
         },
       });
 
@@ -691,15 +719,12 @@ describe('OpenCodeRuntime', () => {
       // The tool finishes. The guard re-arms; with no further progress and no
       // terminal event, the idle window now elapses and the turn is aborted.
       onEvent({
-        type: 'message.part.updated',
-        properties: {
+        type: 'session.tool.success',
+        data: {
           sessionID: 'opencode-new',
-          part: {
-            type: 'tool',
-            tool: 'bash',
-            callID: 'call-1',
-            state: { status: 'completed', output: 'done' },
-          },
+          assistantMessageID: 'msg-1',
+          id: 'call-1',
+          content: [{ type: 'text', text: 'done' }],
         },
       });
 
@@ -733,7 +758,7 @@ describe('OpenCodeRuntime', () => {
       const sendPromise = runtime.sendInput('hello');
       onEvent({
         type: 'permission.asked',
-        properties: { id: 'perm-1', sessionID: 'opencode-new', type: 'write', title: 'edit file' },
+        data: { id: 'perm-1', sessionID: 'opencode-new', action: 'write', resources: [], save: [], message: 'edit file' },
       });
 
       await vi.advanceTimersByTimeAsync(100);
@@ -750,23 +775,6 @@ describe('OpenCodeRuntime', () => {
       vi.useRealTimers();
     }
   });
-  it('does not emit a user message part as assistant output in the live runtime path', async () => {
-    const { port, client } = createPort();
-    const emitted: unknown[] = [];
-    let onEvent!: (event: unknown) => void;
-    client.subscribe = vi.fn().mockImplementation(async (input: { onEvent: (event: unknown) => void }) => {
-      onEvent = input.onEvent;
-      return { close: vi.fn() };
-    });
-    const runtime = new OpenCodeRuntime(createConfig(), port, { emitEvent: (event) => emitted.push(event) });
-    await runtime.start();
-
-    onEvent({ type: 'message.updated', properties: { sessionID: 'opencode-new', info: { id: 'user-message-1', role: 'user' } } });
-    onEvent({ type: 'message.part.updated', properties: { sessionID: 'opencode-new', part: { id: 'user-part-1', sessionID: 'opencode-new', messageID: 'user-message-1', type: 'text', text: 'hello' }, delta: 'hello' } });
-
-    expect(emitted.some((event) => (event as { type?: string }).type === 'assistant_message')).toBe(false);
-    await runtime.shutdown();
-  });
 
   it('registers native permission requests before emitting a unified permission event', async () => {
     const { port, client } = createPort();
@@ -779,8 +787,8 @@ describe('OpenCodeRuntime', () => {
     const runtime = new OpenCodeRuntime(createConfig(), port, { agentId: 'agent-1', emitEvent: (event) => emitted.push(event), eventIdFactory: () => 'event-1' });
     await runtime.start();
 
-    const rawPermission = { id: 'permission-1', sessionID: 'opencode-new', type: 'future_permission', title: 'Do something', metadata: { path: 'a.txt' } };
-    onEvent({ type: 'permission.updated', properties: rawPermission });
+    const rawPermission = { id: 'permission-1', sessionID: 'opencode-new', action: 'future_permission', message: 'Do something', resources: ['a.txt'], save: [], metadata: { path: 'a.txt' } };
+    onEvent({ type: 'permission.asked', data: rawPermission });
 
     expect(runtime.permissions.get('permission-1')).toMatchObject({ permissionType: 'future_permission', raw: rawPermission });
     expect(emitted).toContainEqual(expect.objectContaining({
@@ -791,7 +799,7 @@ describe('OpenCodeRuntime', () => {
       opencode_session_id: 'opencode-new',
       permission_type: 'future_permission',
       description: 'Do something',
-      metadata: rawPermission.metadata,
+      metadata: { path: 'a.txt', resources: ['a.txt'] },
     }));
     await runtime.respondToPermission('permission-1', { approved: true });
     expect(client.respondToPermission).toHaveBeenCalledWith({ sessionId: 'opencode-new', requestId: 'permission-1', response: 'once' });
@@ -812,13 +820,13 @@ describe('OpenCodeRuntime', () => {
     const rawPermission = {
       id: 'permission-asked-1',
       sessionID: 'opencode-new',
-      permission: 'external_directory',
+      action: 'external_directory',
       metadata: { filepath: 'C:\\Users\\user\\.agents' },
-      patterns: ['C:\\Users\\user\\.agents\\**'],
-      always: ['*'],
+      resources: ['C:\\Users\\user\\.agents\\**'],
+      save: ['*'],
       tool: { messageID: 'message-1', callID: 'call-1' },
     };
-    onEvent({ type: 'permission.asked', properties: rawPermission });
+    onEvent({ type: 'permission.asked', data: rawPermission });
 
     expect(runtime.permissions.get('permission-asked-1')).toMatchObject({
       permissionType: 'external_directory',
@@ -831,8 +839,8 @@ describe('OpenCodeRuntime', () => {
       description: 'external_directory',
       metadata: {
         ...rawPermission.metadata,
-        patterns: rawPermission.patterns,
-        always: rawPermission.always,
+        resources: rawPermission.resources,
+        save: rawPermission.save,
         tool: rawPermission.tool,
       },
     }));
@@ -855,7 +863,7 @@ describe('OpenCodeRuntime', () => {
     });
     const runtime = new OpenCodeRuntime(createConfig(), port, { emitEvent: (event) => emitted.push(event) });
     await runtime.start();
-    onEvent({ type: 'permission.updated', properties: { id: 'permission-1', sessionID: 'opencode-new', type: 'read', title: 'Read', metadata: {} } });
+    onEvent({ type: 'permission.asked', data: { id: 'permission-1', sessionID: 'opencode-new', action: 'read', resources: [], save: [], message: 'Read' } });
     await runtime.interrupt();
     expect(runtime.permissions.size).toBe(0);
     expect(client.respondToPermission).toHaveBeenCalledTimes(1);
@@ -875,11 +883,11 @@ describe('OpenCodeRuntime', () => {
     });
     const runtime = new OpenCodeRuntime(createConfig(), port);
     await runtime.start();
-    onEvent({ type: 'permission.updated', properties: { id: 'permission-1', sessionID: 'opencode-new', type: 'read', title: 'Read', metadata: {} } });
+    onEvent({ type: 'permission.asked', data: { id: 'permission-1', sessionID: 'opencode-new', action: 'read', resources: [], save: [], message: 'Read' } });
 
     const interrupt = runtime.interrupt();
     await vi.waitFor(() => expect(client.respondToPermission).toHaveBeenCalledTimes(1));
-    onEvent({ type: 'permission.updated', properties: { id: 'permission-2', sessionID: 'opencode-new', type: 'write', title: 'Write', metadata: {} } });
+    onEvent({ type: 'permission.asked', data: { id: 'permission-2', sessionID: 'opencode-new', action: 'write', resources: [], save: [], message: 'Write' } });
     expect(runtime.permissions.size).toBe(0);
     resolveCancellation();
     await interrupt;
@@ -897,14 +905,14 @@ describe('OpenCodeRuntime', () => {
     });
     const runtime = new OpenCodeRuntime(createConfig(), port, { emitEvent: (event) => emitted.push(event) });
     await runtime.start();
-    const first = { type: 'permission.updated', properties: { id: 'permission-1', sessionID: 'opencode-new', type: 'read', title: 'Read', metadata: { path: 'a.txt' } } };
-    const changed = { type: 'permission.updated', properties: { id: 'permission-1', sessionID: 'opencode-new', type: 'write', title: 'Write', metadata: { path: 'b.txt' } } };
+    const first = { type: 'permission.asked', data: { id: 'permission-1', sessionID: 'opencode-new', action: 'read', resources: ['a.txt'], save: [], message: 'Read' } };
+    const changed = { type: 'permission.asked', data: { id: 'permission-1', sessionID: 'opencode-new', action: 'write', resources: ['b.txt'], save: [], message: 'Write' } };
     onEvent(first);
     onEvent(first);
     onEvent(changed);
 
     expect(emitted.filter((event) => (event as { type?: string }).type === 'permission_requested')).toHaveLength(2);
-    expect(runtime.permissions.get('permission-1')).toMatchObject({ permissionType: 'write', description: 'Write', raw: changed.properties });
+    expect(runtime.permissions.get('permission-1')).toMatchObject({ permissionType: 'write', description: 'Write', raw: changed.data });
     await runtime.shutdown();
   });
 
@@ -924,17 +932,17 @@ describe('OpenCodeRuntime', () => {
       });
       await runtime.start();
 
-      const payloadA = { id: 'permission-1', sessionID: 'opencode-new', type: 'read', title: 'Read', metadata: { path: 'a.txt' } };
-      const payloadB = { id: 'permission-1', sessionID: 'opencode-new', type: 'write', title: 'Write', metadata: { path: 'b.txt' } };
-      onEvent({ type: 'permission.updated', properties: payloadA });
+      const payloadA = { id: 'permission-1', sessionID: 'opencode-new', action: 'read', resources: ['a.txt'], save: [], message: 'Read' };
+      const payloadB = { id: 'permission-1', sessionID: 'opencode-new', action: 'write', resources: ['b.txt'], save: [], message: 'Write' };
+      onEvent({ type: 'permission.asked', data: payloadA });
       await vi.advanceTimersByTimeAsync(25);
       expect(runtime.permissions.size).toBe(0);
 
-      onEvent({ type: 'permission.updated', properties: payloadA });
+      onEvent({ type: 'permission.asked', data: payloadA });
       expect(emitted.filter((event) => (event as { type?: string }).type === 'permission_requested')).toHaveLength(1);
       expect(runtime.permissions.size).toBe(0);
 
-      onEvent({ type: 'permission.updated', properties: payloadB });
+      onEvent({ type: 'permission.asked', data: payloadB });
       expect(emitted.filter((event) => (event as { type?: string }).type === 'permission_requested')).toHaveLength(2);
       expect(runtime.permissions.get('permission-1')).toMatchObject({
         permissionType: 'write',
@@ -958,11 +966,11 @@ describe('OpenCodeRuntime', () => {
     });
     const runtime = new OpenCodeRuntime(createConfig(), port);
     await runtime.start();
-    onEvent({ type: 'permission.updated', properties: { id: 'permission-1', sessionID: 'opencode-new', type: 'read', title: 'Read', metadata: {} } });
+    onEvent({ type: 'permission.asked', data: { id: 'permission-1', sessionID: 'opencode-new', action: 'read', resources: [], save: [], message: 'Read' } });
 
     const reset = runtime.resetSession();
     await vi.waitFor(() => expect(client.respondToPermission).toHaveBeenCalledTimes(1));
-    onEvent({ type: 'permission.updated', properties: { id: 'permission-2', sessionID: 'opencode-new', type: 'write', title: 'Write', metadata: {} } });
+    onEvent({ type: 'permission.asked', data: { id: 'permission-2', sessionID: 'opencode-new', action: 'write', resources: [], save: [], message: 'Write' } });
     expect(runtime.permissions.size).toBe(0);
     resolveCancellation();
     await reset;
@@ -980,7 +988,7 @@ describe('OpenCodeRuntime', () => {
     });
     const runtime = new OpenCodeRuntime(createConfig(), port, { nativeResponseTimeoutMs: 20 });
     await runtime.start();
-    onEvent({ type: 'permission.updated', properties: { id: 'permission-1', sessionID: 'opencode-new', type: 'read', title: 'Read', metadata: {} } });
+    onEvent({ type: 'permission.asked', data: { id: 'permission-1', sessionID: 'opencode-new', action: 'read', resources: [], save: [], message: 'Read' } });
 
     await expect(runtime.shutdown()).resolves.toBeUndefined();
     expect(runtime.permissions.size).toBe(0);
@@ -998,7 +1006,7 @@ describe('OpenCodeRuntime', () => {
     const runtime = new OpenCodeRuntime(createConfig(), port, { agentId: 'agent-1', emitEvent: (event) => emitted.push(event) });
 
     await runtime.start();
-    const event = { type: 'message.part.updated', id: 'event-1', properties: { part: { id: 'part-1', sessionID: 'opencode-new', messageID: 'message-1', type: 'text', text: 'hi' }, delta: 'hi' } };
+    const event = { type: 'session.text.ended', id: 'event-1', data: { sessionID: 'opencode-new', assistantMessageID: 'message-1', ordinal: 0, text: 'hi' } };
     onEvent(event);
     onEvent(event);
 
@@ -1147,12 +1155,12 @@ describe('OpenCodeRuntime', () => {
     expect(client.prompt).not.toHaveBeenCalled();
 
     onEvent({
-      type: 'session.next.compaction.started',
-      properties: { sessionID: 'opencode-new', reason: 'manual' },
+      type: 'session.compaction.started',
+      data: { sessionID: 'opencode-new', reason: 'manual' },
     });
     onEvent({
-      type: 'session.next.compaction.ended',
-      properties: { sessionID: 'opencode-new', reason: 'manual' },
+      type: 'session.compaction.ended',
+      data: { sessionID: 'opencode-new', reason: 'manual' },
     });
     await compactPromise;
 
@@ -1347,7 +1355,7 @@ describe('OpenCodeRuntime', () => {
     });
     await expect(runtime.sendInput('another turn')).rejects.toThrow(/already has an active task/);
 
-    onEvent({ type: 'session.idle', properties: { sessionID: 'opencode-new', id: 'idle-1' } });
+    onEvent({ type: 'session.idle', id: 'idle-1', data: { sessionID: 'opencode-new' } });
     await sendPromise;
     await runtime.shutdown();
   });
@@ -1490,15 +1498,15 @@ describe('OpenCodeRuntime', () => {
     client.subscribe = vi.fn().mockImplementation(async (input: { onEvent: (event: unknown) => void }) => { onEvent = input.onEvent; return { close: vi.fn() }; });
     const runtime = new OpenCodeRuntime(createConfig(), port, { emitEvent: (event) => emitted.push(event) });
     await runtime.start();
-    onEvent({ type: 'message.part.updated', properties: { part: { id: 'old', sessionID: 'old-session', messageID: 'm', type: 'text', text: 'old' }, delta: 'old' } });
-    onEvent({ type: 'message.part.updated', properties: { part: { id: 'other', sessionID: 'other-session', messageID: 'm', type: 'text', text: 'other' }, delta: 'other' } });
-    onEvent({ type: 'message.part.updated', properties: { part: { id: 'current', sessionID: 'opencode-new', messageID: 'm', type: 'text', text: 'current' }, delta: 'current' } });
+    onEvent({ type: 'session.text.ended', data: { sessionID: 'old-session', assistantMessageID: 'm', ordinal: 0, text: 'old' } });
+    onEvent({ type: 'session.text.ended', data: { sessionID: 'other-session', assistantMessageID: 'm', ordinal: 0, text: 'other' } });
+    onEvent({ type: 'session.text.ended', data: { sessionID: 'opencode-new', assistantMessageID: 'm', ordinal: 0, text: 'current' } });
     await vi.waitFor(() => expect(emitted).toHaveLength(1));
     expect(emitted[0]).toMatchObject({ type: 'assistant_message', content: [{ text: 'current' }] });
     await runtime.shutdown();
   });
 
-  it('does not re-arm the compaction summary gate when the compaction part is re-emitted after the summary completes', async () => {
+  it('suppresses compaction summary stream output until session.compaction.ended clears the gate', async () => {
     const { port, client } = createPort();
     const emitted: unknown[] = [];
     let onEvent!: (event: unknown) => void;
@@ -1506,26 +1514,12 @@ describe('OpenCodeRuntime', () => {
     const runtime = new OpenCodeRuntime(createConfig(), port, { emitEvent: (event) => emitted.push(event) });
     await runtime.start();
 
-    // OpenCode emits `message.part.updated` for the compaction marker twice: once
-    // when it is created (compaction start) and once when it is finalized
-    // (compaction end). Distinct event ids mirror the real SSE stream.
-    const compactionPart = (eventId: string) => ({
-      id: eventId,
-      type: 'message.part.updated',
-      properties: { sessionID: 'opencode-new', part: { id: 'compact-part-1', sessionID: 'opencode-new', messageID: 'user-compact', type: 'compaction', auto: true } },
-    });
-
-    onEvent({ type: 'message.updated', properties: { sessionID: 'opencode-new', info: { id: 'assistant-before', role: 'assistant', mode: 'build' } } });
-    // Compaction part created: arms the in-flight gate.
-    onEvent(compactionPart('evt-compaction-created'));
-    // Summary streams while the gate is up.
-    onEvent({ type: 'message.part.delta', properties: { sessionID: 'opencode-new', partID: 'summary-part', messageID: 'assistant-summary', field: 'text', delta: 'SUMMARY' } });
-    // Summary message completes: clears the gate.
-    onEvent({ type: 'message.updated', properties: { sessionID: 'opencode-new', info: { id: 'assistant-summary', role: 'assistant', mode: 'compaction', summary: true, time: { completed: 1 }, finish: 'stop' } } });
-    // The compaction part is re-emitted when finalized *after* the clear; it must not re-arm.
-    onEvent(compactionPart('evt-compaction-finalized'));
-    // Post-compaction answer must reach the timeline.
-    onEvent({ type: 'message.part.updated', properties: { sessionID: 'opencode-new', part: { id: 'answer-part', sessionID: 'opencode-new', messageID: 'assistant-answer', type: 'text', text: 'ANSWER' }, delta: 'ANSWER' } });
+    onEvent({ type: 'session.step.started', data: { sessionID: 'opencode-new', assistantMessageID: 'assistant-before' } });
+    onEvent({ type: 'session.compaction.started', data: { sessionID: 'opencode-new', reason: 'auto' } });
+    onEvent({ type: 'session.text.delta', data: { sessionID: 'opencode-new', assistantMessageID: 'assistant-summary', ordinal: 0, delta: 'SUMMARY' } });
+    onEvent({ type: 'session.text.ended', data: { sessionID: 'opencode-new', assistantMessageID: 'assistant-summary', ordinal: 0, text: 'SUMMARY' } });
+    onEvent({ type: 'session.compaction.ended', data: { sessionID: 'opencode-new', reason: 'auto' } });
+    onEvent({ type: 'session.text.ended', data: { sessionID: 'opencode-new', assistantMessageID: 'assistant-answer', ordinal: 0, text: 'ANSWER' } });
 
     await vi.waitFor(() => expect(emitted.some((event) => JSON.stringify(event).includes('ANSWER'))).toBe(true));
     expect(emitted.some((event) => JSON.stringify(event).includes('SUMMARY'))).toBe(false);
@@ -1539,13 +1533,13 @@ describe('OpenCodeRuntime', () => {
     client.subscribe = vi.fn().mockImplementation(async (input: { onEvent: (event: unknown) => void }) => { onEvent = input.onEvent; return { close: vi.fn() }; });
     const runtime = new OpenCodeRuntime(createConfig(), port, { emitEvent: (event) => emitted.push(event) });
     await runtime.start();
-    const complete = { type: 'session.idle', properties: { sessionID: 'opencode-new' } };
+    const complete = { type: 'session.execution.succeeded', data: { sessionID: 'opencode-new' } };
     onEvent(complete);
-    onEvent({ type: 'session.error', properties: { sessionID: 'opencode-new', error: { name: 'UnknownError', data: { message: 'late error' } } } });
-    onEvent({ type: 'message.part.updated', properties: { part: { id: 'tool-part', sessionID: 'opencode-new', messageID: 'm', type: 'tool', callID: 'call-1', tool: 'bash', state: { status: 'completed', input: {}, output: 'done', title: 'bash', metadata: {}, time: { start: 1, end: 2 } } } } });
-    onEvent({ type: 'message.part.updated', properties: { part: { id: 'tool-part', sessionID: 'opencode-new', messageID: 'm', type: 'tool', callID: 'call-1', tool: 'bash', state: { status: 'running', input: {} } } } });
+    onEvent({ type: 'session.execution.failed', data: { sessionID: 'opencode-new', error: { name: 'UnknownError', data: { message: 'late error' } } } });
+    onEvent({ type: 'session.tool.success', data: { sessionID: 'opencode-new', assistantMessageID: 'm', id: 'call-1', content: [{ type: 'text', text: 'done' }] } });
+    onEvent({ type: 'session.tool.called', data: { sessionID: 'opencode-new', assistantMessageID: 'm', id: 'call-1', name: 'bash', input: {} } });
     await vi.waitFor(() => expect(emitted.filter((event) => (event as { type?: string }).type === 'turn_finished')).toHaveLength(1));
-    expect(emitted.filter((event) => (event as { type?: string }).event_kind === 'tool_call')).toHaveLength(0);
+    expect(emitted.filter((event) => (event as { type?: string }).type === 'tool_started')).toHaveLength(0);
     await runtime.shutdown();
   });
 
@@ -1556,12 +1550,12 @@ describe('OpenCodeRuntime', () => {
     client.subscribe = vi.fn().mockImplementation(async (input: { onEvent: (event: unknown) => void }) => { onEvent = input.onEvent; return { close: vi.fn() }; });
     const runtime = new OpenCodeRuntime(createConfig(), port, { emitEvent: (event) => emitted.push(event) });
     await runtime.start();
-    const oldEvent = { type: 'message.part.updated', properties: { part: { id: 'same-part', sessionID: 'opencode-new', messageID: 'm', type: 'text', text: 'first' }, delta: 'first' } };
+    const oldEvent = { type: 'session.text.ended', data: { sessionID: 'opencode-new', assistantMessageID: 'm', ordinal: 0, text: 'first' } };
     onEvent(oldEvent);
     await runtime.resetSession();
     client.createSession.mockResolvedValueOnce({ id: 'opencode-reset' });
     await runtime.start();
-    onEvent({ ...oldEvent, properties: { ...oldEvent.properties, part: { ...(oldEvent.properties as { part: Record<string, unknown> }).part, sessionID: 'opencode-reset' } } });
+    onEvent({ type: 'session.text.ended', data: { sessionID: 'opencode-reset', assistantMessageID: 'm', ordinal: 0, text: 'first' } });
     await vi.waitFor(() => expect(emitted.filter((event) => (event as { type?: string }).type === 'assistant_message')).toHaveLength(2));
     await runtime.shutdown();
   });
@@ -1578,13 +1572,13 @@ describe('OpenCodeRuntime', () => {
     await runtime.start();
 
     const firstSend = runtime.sendInput('first turn');
-    onEvent({ type: 'session.idle', properties: { sessionID: 'opencode-new', id: 'idle-1' } });
+    onEvent({ type: 'session.idle', id: 'idle-1', data: { sessionID: 'opencode-new' } });
     await firstSend;
     await vi.waitFor(() => expect(emitted.filter((event) => (event as { type?: string }).type === 'turn_finished')).toHaveLength(1));
 
     const secondSend = runtime.sendInput('second turn');
-    onEvent({ type: 'session.status', properties: { sessionID: 'opencode-new', status: { type: 'busy' } } });
-    onEvent({ type: 'session.idle', id: 'idle-2', properties: { sessionID: 'opencode-new' } });
+    onEvent({ type: 'session.status', data: { sessionID: 'opencode-new', status: { type: 'busy' } } });
+    onEvent({ type: 'session.idle', id: 'idle-2', data: { sessionID: 'opencode-new' } });
     await secondSend;
     await vi.waitFor(() => expect(emitted.filter((event) => (event as { type?: string }).type === 'turn_finished')).toHaveLength(2));
 
@@ -1614,15 +1608,15 @@ describe('OpenCodeRuntime', () => {
     client.subscribe = vi.fn().mockImplementation(async (input: { onEvent: (event: unknown) => void }) => { onEvent = input.onEvent; return { close: vi.fn() }; });
     const runtime = new OpenCodeRuntime(createConfig(), port, { emitEvent: (event) => emitted.push(event) });
     await runtime.start();
-    const idle = { type: 'session.idle', id: 'idle-1', properties: { sessionID: 'opencode-new' } };
+    const idle = { type: 'session.idle', id: 'idle-1', data: { sessionID: 'opencode-new' } };
     onEvent(idle);
     await vi.waitFor(() => expect(emitted.filter((event) => (event as { type?: string }).type === 'turn_finished')).toHaveLength(1));
 
     const secondSend = runtime.sendInput('second turn');
-    onEvent({ type: 'session.status', properties: { sessionID: 'opencode-new', status: { type: 'busy' } } });
+    onEvent({ type: 'session.status', data: { sessionID: 'opencode-new', status: { type: 'busy' } } });
     onEvent(idle);
     expect(emitted.filter((event) => (event as { type?: string }).type === 'turn_finished')).toHaveLength(1);
-    onEvent({ type: 'session.idle', properties: { sessionID: 'opencode-new', id: 'idle-2' } });
+    onEvent({ type: 'session.idle', id: 'idle-2', data: { sessionID: 'opencode-new' } });
     await secondSend;
     await vi.waitFor(() => expect(emitted.filter((event) => (event as { type?: string }).type === 'turn_finished')).toHaveLength(2));
     await runtime.shutdown();
@@ -1639,18 +1633,36 @@ describe('OpenCodeRuntime', () => {
     const runtime = new OpenCodeRuntime(createConfig(), port, { emitEvent: (event) => emitted.push(event) });
     await runtime.start();
 
-    const textPart = (delta: string) => ({ type: 'message.part.updated', properties: { part: { id: 'part-1', sessionID: 'opencode-new', messageID: 'message-1', type: 'text' }, delta } });
-    onEvent(textPart('first'));
-    onEvent(textPart('first'));
-    onEvent(textPart('second'));
-    const toolPart = (status: string, extra: Record<string, unknown> = {}) => ({ type: 'message.part.updated', properties: { part: { id: 'tool-part-1', sessionID: 'opencode-new', messageID: 'message-1', type: 'tool', callID: 'call-1', tool: 'search', state: { status, input: {}, ...extra } } } });
-    onEvent(toolPart('running'));
-    onEvent(toolPart('running'));
-    onEvent(toolPart('completed', { output: { matches: ['a'] } }));
-    onEvent(toolPart('running'));
+    const textDelta = (delta: string) => ({
+      type: 'session.text.delta',
+      data: { sessionID: 'opencode-new', assistantMessageID: 'message-1', ordinal: 0, delta },
+    });
+    onEvent(textDelta('first'));
+    onEvent(textDelta('first'));
+    onEvent(textDelta('second'));
+    onEvent({
+      type: 'session.tool.input.started',
+      data: { sessionID: 'opencode-new', assistantMessageID: 'message-1', id: 'call-1', name: 'search' },
+    });
+    const toolCalled = {
+      type: 'session.tool.called',
+      data: { sessionID: 'opencode-new', assistantMessageID: 'message-1', id: 'call-1', input: {} },
+    };
+    onEvent(toolCalled);
+    onEvent(toolCalled);
+    onEvent({
+      type: 'session.tool.success',
+      data: {
+        sessionID: 'opencode-new',
+        assistantMessageID: 'message-1',
+        id: 'call-1',
+        content: [{ type: 'text', text: '{"matches":["a"]}' }],
+      },
+    });
+    onEvent(toolCalled);
 
     await vi.waitFor(() => expect(emitted.filter((event) => (event as { type?: string }).type === 'tool_finished')).toHaveLength(1));
-    expect(emitted.filter((event) => (event as { type?: string }).type === 'assistant_message')).toHaveLength(2);
+    expect(emitted.filter((event) => (event as { type?: string }).type === 'text_delta').map((e) => (e as { text?: string }).text)).toEqual(['first', 'second']);
     expect(emitted.filter((event) => (event as { type?: string }).type === 'tool_started')).toHaveLength(1);
     expect(emitted.filter((event) => (event as { type?: string }).type === 'tool_finished')).toMatchObject([{
       tool_use_id: 'call-1', content: '{"matches":["a"]}', is_error: false,
@@ -1667,9 +1679,9 @@ describe('OpenCodeRuntime', () => {
     });
     const runtime = new OpenCodeRuntime(createConfig(), port, { emitEvent: (event) => emitted.push(event) });
     await runtime.start();
-    onEvent({ type: 'future.event', properties: { sessionID: 'opencode-new', value: 1 } });
-    onEvent({ type: 'future.event', properties: { sessionID: 'opencode-new', value: 1 } });
-    onEvent({ type: 'future.event', properties: { sessionID: 'opencode-new', value: 2 } });
+    onEvent({ type: 'future.event', data: { sessionID: 'opencode-new', value: 1 } });
+    onEvent({ type: 'future.event', data: { sessionID: 'opencode-new', value: 1 } });
+    onEvent({ type: 'future.event', data: { sessionID: 'opencode-new', value: 2 } });
     await vi.waitFor(() => expect(emitted.filter((event) => (event as { subtype?: string }).subtype === 'unknown_event')).toHaveLength(2));
     await runtime.shutdown();
   });
@@ -1683,8 +1695,8 @@ describe('OpenCodeRuntime', () => {
     });
     const runtime = new OpenCodeRuntime(createConfig(), port, { emitEvent: (event) => emitted.push(event) });
     await runtime.start();
-    onEvent({ type: 'message.updated', properties: { info: { tokens: { input: 99, output: 88, reasoning: 77, cache: { read: 66, write: 55 } } } } });
-    onEvent({ type: 'session.idle', properties: { sessionID: 'opencode-new' } });
+    onEvent({ type: 'session.step.ended', data: { tokens: { input: 99, output: 88, reasoning: 77, cache: { read: 66, write: 55 } } } });
+    onEvent({ type: 'session.idle', data: { sessionID: 'opencode-new' } });
     await vi.waitFor(() => expect(emitted.filter((event) => (event as { type?: string }).type === 'turn_finished')).toHaveLength(1));
     expect(emitted).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'diagnostic', subtype: 'missing_session_id' })]));
     expect(emitted.find((event) => (event as { type?: string }).type === 'turn_finished')).toMatchObject({ type: 'turn_finished', outcome: 'completed' });
@@ -1702,13 +1714,13 @@ describe('OpenCodeRuntime', () => {
     });
     const runtime = new OpenCodeRuntime(createConfig(), port, { emitEvent: (event) => emitted.push(event) });
     await runtime.start();
-    const sessionlessMessage = (value: number) => ({ type: 'message.updated', properties: { info: { tokens: { input: value, output: value } } } });
-    onEvent(sessionlessMessage(1));
-    onEvent(sessionlessMessage(1));
-    onEvent(sessionlessMessage(2));
-    onEvent({ type: 'future.sessionless', properties: { value: 'same' } });
-    onEvent({ type: 'future.sessionless', properties: { value: 'same' } });
-    onEvent({ type: 'future.sessionless', properties: { value: 'changed' } });
+    const sessionlessUsage = (value: number) => ({ type: 'session.step.ended', data: { tokens: { input: value, output: value } } });
+    onEvent(sessionlessUsage(1));
+    onEvent(sessionlessUsage(1));
+    onEvent(sessionlessUsage(2));
+    onEvent({ type: 'future.sessionless', data: { value: 'same' } });
+    onEvent({ type: 'future.sessionless', data: { value: 'same' } });
+    onEvent({ type: 'future.sessionless', data: { value: 'changed' } });
     await vi.waitFor(() => expect(emitted.filter((event) => (event as { subtype?: string }).subtype === 'missing_session_id')).toHaveLength(2));
     expect(emitted.filter((event) => (event as { subtype?: string }).subtype === 'unknown_event')).toHaveLength(2);
     await runtime.shutdown();
@@ -1723,7 +1735,7 @@ describe('OpenCodeRuntime', () => {
     });
     const runtime = new OpenCodeRuntime(createConfig(), port, { emitEvent: (event) => emitted.push(event) });
     await runtime.start();
-    const idle = { type: 'session.idle', properties: { sessionID: 'opencode-new' } };
+    const idle = { type: 'session.idle', data: { sessionID: 'opencode-new' } };
 
     const firstSend = runtime.sendInput('first turn');
     onEvent(idle);
@@ -1753,7 +1765,7 @@ describe('OpenCodeRuntime', () => {
     await runtime.start();
 
     onRetry(new Error('temporary socket failure'));
-    onEvent({ type: 'message.part.updated', properties: { part: { id: 'after-retry', sessionID: 'opencode-new', messageID: 'm', type: 'text', text: 'resumed' }, delta: 'resumed' } });
+    onEvent({ type: 'session.text.ended', data: { sessionID: 'opencode-new', assistantMessageID: 'm', ordinal: 0, text: 'resumed' } });
     await vi.waitFor(() => expect(emitted.some((event) => (event as { type?: string }).type === 'assistant_message')).toBe(true));
     expect(emitted.some((event) => (event as { type?: string }).type === 'turn_finished')).toBe(false);
 
@@ -1777,49 +1789,36 @@ describe('OpenCodeRuntime', () => {
 
     const send = runtime.sendInput('write sql file');
     onEvent({
-      type: 'message.part.updated',
-      properties: {
+      type: 'session.tool.input.started',
+      data: {
         sessionID: 'opencode-new',
-        part: {
-          id: 'write-part',
-          messageID: 'assistant-1',
-          sessionID: 'opencode-new',
-          type: 'tool',
-          tool: 'write',
-          callID: 'call-write-1',
-          state: {
-            status: 'running',
-            input: {
-              filePath: 'D:/project/demo/query.sql',
-              content: 'SELECT 1;\n',
-            },
-          },
+        assistantMessageID: 'assistant-1',
+        id: 'call-write-1',
+        name: 'write',
+      },
+    });
+    onEvent({
+      type: 'session.tool.called',
+      data: {
+        sessionID: 'opencode-new',
+        assistantMessageID: 'assistant-1',
+        id: 'call-write-1',
+        input: {
+          filePath: 'D:/project/demo/query.sql',
+          content: 'SELECT 1;\n',
         },
       },
     });
     onEvent({
-      type: 'message.part.updated',
-      properties: {
+      type: 'session.tool.success',
+      data: {
         sessionID: 'opencode-new',
-        part: {
-          id: 'write-part',
-          messageID: 'assistant-1',
-          sessionID: 'opencode-new',
-          type: 'tool',
-          tool: 'write',
-          callID: 'call-write-1',
-          state: {
-            status: 'completed',
-            input: {
-              filePath: 'D:/project/demo/query.sql',
-              content: 'SELECT 1;\n',
-            },
-            output: 'Wrote file successfully.',
-          },
-        },
+        assistantMessageID: 'assistant-1',
+        id: 'call-write-1',
+        content: [{ type: 'text', text: 'Wrote file successfully.' }],
       },
     });
-    onEvent({ type: 'session.idle', properties: { sessionID: 'opencode-new' } });
+    onEvent({ type: 'session.execution.succeeded', data: { sessionID: 'opencode-new' } });
     await send;
 
     const summaryIndex = emitted.findIndex((event) => (event as { type?: string; subtype?: string }).subtype === 'session_summary');
@@ -1838,7 +1837,7 @@ describe('OpenCodeRuntime', () => {
     await runtime.shutdown();
   });
 
-  it('emits agent_session_title once when session.updated carries a generated title', async () => {
+  it('emits agent_session_title once when session.renamed carries a generated title', async () => {
     const { port, client } = createPort();
     const emitted: unknown[] = [];
     let onEvent!: (event: unknown) => void;
@@ -1850,25 +1849,19 @@ describe('OpenCodeRuntime', () => {
     await runtime.start();
 
     onEvent({
-      type: 'session.updated',
-      properties: {
-        info: { sessionID: 'opencode-new', title: 'New session - 2026-09-15T00:00:00.000Z' },
-      },
+      type: 'session.renamed',
+      data: { sessionID: 'opencode-new', title: 'New session - 2026-09-15T00:00:00.000Z' },
     });
     // 占位标题不采纳
     expect(emitted.filter((event) => (event as { type?: string }).type === 'agent_session_title')).toEqual([]);
 
     onEvent({
-      type: 'session.updated',
-      properties: {
-        info: { sessionID: 'opencode-new', title: 'Refactor auth module' },
-      },
+      type: 'session.renamed',
+      data: { sessionID: 'opencode-new', title: 'Refactor auth module' },
     });
     onEvent({
-      type: 'session.updated',
-      properties: {
-        info: { sessionID: 'opencode-new', title: 'Refactor auth module' },
-      },
+      type: 'session.renamed',
+      data: { sessionID: 'opencode-new', title: 'Refactor auth module' },
     });
     await runtime.shutdown();
 
@@ -1895,10 +1888,8 @@ describe('OpenCodeRuntime', () => {
     await runtime.start();
 
     onEvent({
-      type: 'session.updated',
-      properties: {
-        info: { sessionID: 'child-session-1', title: 'Child generated title' },
-      },
+      type: 'session.renamed',
+      data: { sessionID: 'child-session-1', title: 'Child generated title' },
     });
     await runtime.shutdown();
 
@@ -2026,5 +2017,56 @@ describe('OpenCodeRuntime', () => {
     await runtime.respondToQuestion('form-2', [['__cancelled__']]);
     expect(cancelQuestion).toHaveBeenCalledWith({ sessionId: 'opencode-new', requestId: 'form-2' });
     await runtime.shutdown().catch(() => undefined);
+  });
+
+  it('propagates 2.x session.step.ended and session.usage.updated token usage onto turn_finished and resets per turn', async () => {
+    const emitted: Array<Record<string, unknown>> = [];
+    const { port, client } = createPort();
+    let onEvent!: (event: unknown) => void;
+    client.subscribe = vi.fn(async ({ onEvent: cb }) => {
+      onEvent = cb;
+      return { close: vi.fn() };
+    });
+
+    const runtime = new OpenCodeRuntime(createConfig(), port, {
+      emitEvent: (e) => emitted.push(e as Record<string, unknown>),
+    });
+    await runtime.start();
+
+    const firstTurn = runtime.sendInput('turn 1');
+    onEvent({
+      type: 'session.step.ended',
+      data: {
+        sessionID: 'opencode-new',
+        tokens: { input: 120, output: 45, reasoning: 10, cache: { read: 30, write: 5 } },
+      },
+    });
+    onEvent({
+      type: 'session.usage.updated',
+      data: {
+        sessionID: 'opencode-new',
+        tokens: { input: 200, output: 80, reasoning: 15, cache: { read: 50 } },
+      },
+    });
+    onEvent({ type: 'session.execution.succeeded', data: { sessionID: 'opencode-new' } });
+    await firstTurn;
+
+    const secondTurn = runtime.sendInput('turn 2');
+    onEvent({ type: 'session.execution.succeeded', data: { sessionID: 'opencode-new' } });
+    await secondTurn;
+
+    const turnFinished = emitted.filter((e) => e.type === 'turn_finished');
+    expect(turnFinished).toHaveLength(2);
+    expect(turnFinished[0]).toMatchObject({
+      outcome: 'completed',
+      usage: {
+        input_tokens: 200,
+        output_tokens: 80,
+        cached_input_tokens: 50,
+        reasoning_output_tokens: 15,
+      },
+    });
+    expect(turnFinished[1]).not.toHaveProperty('usage');
+    await runtime.shutdown();
   });
 });

@@ -12,10 +12,9 @@ import {
   createOpenCodeChildProjectionState,
   isOpenCodeTaskToolName,
   mapOpenCodeChildTerminalStatus,
-  observeOpenCodeSubtaskPart,
-  observeOpenCodeTaskToolPart,
   projectOpenCodeChildEvent,
   type OpenCodeChildProjectionState,
+  type OpenCodeTaskToolBinding,
 } from './opencodeSubagentObservations.js';
 
 export type OpenCodeSubagentContext = {
@@ -103,49 +102,7 @@ export class OpenCodeSubagentSource {
       const observations = this.observeTaskToolBinding(binding);
       return observations.length > 0 ? this.fold(observations, context) : [];
     }
-    if (type !== 'message.part.updated') return [];
-    const part = asRecord(asRecord(record?.properties)?.part);
-    if (!part) return [];
-
-    const observations: SubagentObservation[] = [];
-    let declaredMessageId: string | undefined;
-    const partType = readString(part.type);
-    if (partType === 'subtask') {
-      const declaration = observeOpenCodeSubtaskPart(part);
-      if (declaration) {
-        declaredMessageId = readString(part.messageID);
-        // A tool part may have bound this message's task before the subtask
-        // part arrived; then the declaration only registers a part-id alias.
-        const bound = declaredMessageId ? this.subagentsByMessageId.get(declaredMessageId) : undefined;
-        if (bound) {
-          observations.push({ kind: 'declared', taskId: bound, toolUseIds: [declaration.toolUseIds[0]], isWorkflow: false, provider: 'opencode' });
-        } else {
-          observations.push(declaration);
-        }
-      }
-    } else if (partType === 'tool' && isOpenCodeTaskToolName(readString(part.tool) ?? '')) {
-      const binding = observeOpenCodeTaskToolPart(part);
-      if (binding) {
-        observations.push(...this.observeTaskToolBinding(binding));
-      }
-    }
-    if (observations.length === 0) return [];
-
-    const result = this.fold(observations, context);
-    if (declaredMessageId) {
-      // The declaration may have merged into an existing track; resolve the
-      // canonical id after folding so the unbound index is always accurate.
-      const first = observations[0];
-      const declarationId = first.kind === 'declared' ? first.toolUseIds[0] : undefined;      const subagentId = (declarationId && (this.foldState.aliasToSubagent[declarationId] ?? this.foldState.taskToSubagent[declarationId]))
-        ?? undefined;
-      if (subagentId) {
-        this.subagentsByMessageId.set(declaredMessageId, subagentId);
-        if (!this.boundChildSessionIds().has(subagentId)) {
-          this.unboundDeclarationsByMessageId.set(declaredMessageId, subagentId);
-        }
-      }
-    }
-    return result;
+    return [];
   }
 
   /** Route one non-parent-session event into the child's timeline / lifecycle. */
@@ -202,7 +159,7 @@ export class OpenCodeSubagentSource {
     this.parentToolInputsById.clear();
   }
 
-  private observeTaskToolBinding(binding: NonNullable<ReturnType<typeof observeOpenCodeTaskToolPart>>): SubagentObservation[] {
+  private observeTaskToolBinding(binding: OpenCodeTaskToolBinding): SubagentObservation[] {
     const existing = this.foldState.aliasToSubagent[binding.toolUseId];
     if (existing) {
       this.sessionToSubagent.set(binding.childSessionId, existing);

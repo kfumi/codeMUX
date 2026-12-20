@@ -24,6 +24,10 @@ import type {
   ComputerUseApprovalRequest,
 } from '../../lib/computerUseApprovals';
 import { daemonFacade } from '../../lib/facades/daemon-facade';
+import {
+  isOpenCodeCompatibilityError,
+  stripRuntimeErrorKindPrefix,
+} from '../../lib/runtimeTypes';
 import { useAgentStore } from '../../stores/agentStore';
 import type { AgentMessage } from '../../stores/agentStore';
 import { usePreviewStore } from '../../stores/previewStore';
@@ -206,6 +210,8 @@ export function AgentPanel({ sessionId }: AgentPanelProps) {
   const [infoOpen, setInfoOpen] = useState(false);
   const [infoTitle, setInfoTitle] = useState('');
   const [infoContent, setInfoContent] = useState('');
+  const [opencodeUpgradeError, setOpencodeUpgradeError] = useState<string | null>(null);
+  const [upgradingOpenCode, setUpgradingOpenCode] = useState(false);
   const [cwd, setCwd] = useState(() => getStoredAgentCwd());
   const effectiveCwd = workingPath ?? cwd;
   const pendingWorkingPath = Boolean(session?.working_path?.trim() && !workingPath);
@@ -284,6 +290,10 @@ export function AgentPanel({ sessionId }: AgentPanelProps) {
   }, [agentKind, loadProjectSkills, primaryProjectRoot]);
 
   useEffect(() => {
+    setOpencodeUpgradeError(null);
+  }, [sessionId, agentKind]);
+
+  useEffect(() => {
     if (isRunning || isReadOnly || sessionsLoading || pendingWorkingPath || !historyReady) {
       return;
     }
@@ -304,8 +314,13 @@ export function AgentPanel({ sessionId }: AgentPanelProps) {
     }
 
     ensuredSessionsRef.current.add(ensureKey);
-    daemonFacade.session.ensureAgent(sessionId, effectiveCwd, undefined, reasoningEffort).catch(() => {
+    daemonFacade.session.ensureAgent(sessionId, effectiveCwd, undefined, reasoningEffort).then(() => {
+      setOpencodeUpgradeError(null);
+    }).catch((error) => {
       ensuredSessionsRef.current.delete(ensureKey);
+      if (agentKind === 'opencode' && isOpenCodeCompatibilityError(error)) {
+        setOpencodeUpgradeError(stripRuntimeErrorKindPrefix(error));
+      }
     });
   }, [
     sessionId,
@@ -344,12 +359,35 @@ export function AgentPanel({ sessionId }: AgentPanelProps) {
         latestSession?.model ?? model,
       );
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
+      if (agentKind === 'opencode' && isOpenCodeCompatibilityError(error)) {
+        setOpencodeUpgradeError(stripRuntimeErrorKindPrefix(error));
+      }
+      toast.error(stripRuntimeErrorKindPrefix(error));
       useAgentStore.setState((state) => ({
-        error: { ...state.error, [sessionId]: String(error) },
+        error: { ...state.error, [sessionId]: stripRuntimeErrorKindPrefix(error) },
       }));
     }
   };
+
+  const handleUpgradeOpenCode = useCallback(async () => {
+    if (upgradingOpenCode) return;
+    setUpgradingOpenCode(true);
+    try {
+      const result = await daemonFacade.runtime.install('opencode');
+      toast.success(
+        result.installedVersion
+          ? `OpenCode 已升级到 ${result.installedVersion}`
+          : 'OpenCode 2.x 安装完成',
+      );
+      setOpencodeUpgradeError(null);
+      ensuredSessionsRef.current.clear();
+      await daemonFacade.session.ensureAgent(sessionId, effectiveCwd, undefined, reasoningEffort);
+    } catch (error) {
+      toast.error(stripRuntimeErrorKindPrefix(error) || '升级 OpenCode 失败');
+    } finally {
+      setUpgradingOpenCode(false);
+    }
+  }, [upgradingOpenCode, sessionId, effectiveCwd, reasoningEffort]);
 
   const handleModelChange = useCallback(async (nextModel: string, providerId: string) => {
     const sameModel = nextModel === selectorModelState;
@@ -573,6 +611,23 @@ export function AgentPanel({ sessionId }: AgentPanelProps) {
             sessionId={sessionId}
             footer={(
               <div className="flex w-full flex-col gap-3">
+                {agentKind === 'opencode' && opencodeUpgradeError && (
+                  <div
+                    role="alert"
+                    className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2 text-ui-compact text-foreground"
+                  >
+                    <span className="min-w-0 flex-1 text-warning">{opencodeUpgradeError}</span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="secondary"
+                      disabled={upgradingOpenCode}
+                      onClick={() => { void handleUpgradeOpenCode(); }}
+                    >
+                      {upgradingOpenCode ? '正在升级…' : '升级到 OpenCode 2.x'}
+                    </Button>
+                  </div>
+                )}
                 <CodeMuxComposer
                   sessionId={sessionId}
                   agentKind={agentKind}

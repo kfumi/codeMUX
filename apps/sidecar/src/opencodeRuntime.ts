@@ -89,8 +89,6 @@ export class OpenCodeRuntime {
   private readonly compactionSummaryMessageIds = new Set<string>();
   private compactionSummaryInFlight = false;
   private readonly assistantMessageIdsBeforeCompaction = new Set<string>();
-  /** Compaction part ids already used to arm {@link compactionSummaryInFlight} this turn. */
-  private readonly compactionPartIds = new Set<string>();
   /** Tool call ids currently in the `running` state. Drives the idle guard: while any tool is running, the guard is suspended so long-running tool execution (e.g. builds, installs) is not mistaken for a hang. The tool layer is authoritative for its own timeouts. */
   private readonly runningToolIds = new Set<string>();
   private readonly pendingQuestionIds = new Set<string>();
@@ -104,8 +102,7 @@ export class OpenCodeRuntime {
   private readonly userMessageIds = new Set<string>();
   private readonly streamingParts = new Map<string, import('./opencodeEvents.js').StreamingPartState>();
   private readonly toolNamesById = new Map<string, string>();
-  private readonly nextSection: { kind: import('./opencodeEvents.js').NextSectionKind } = { kind: 'idle' };
-  private readonly idleStreamKind: { kind: 'thinking' | 'text' } = { kind: 'thinking' };
+  private readonly latestUsage: { current: import('./opencodeEvents.js').OpenCodeTurnUsage | null } = { current: null };
   private eventSequence = 0;
   private turnStartedAt = 0;
   private turnFirstSdkEventLogged = false;
@@ -289,7 +286,7 @@ export class OpenCodeRuntime {
           this.idleTimedOut = true;
           writeLog('[opencode-task]', `turn idle timeout after ${this.timeouts.idle_timeout_ms}ms; aborting session`);
           void this.client?.abort(sessionId).catch(() => undefined);
-          this.handleSdkEvent({ type: 'session.error', properties: { sessionID: sessionId, error: { name: 'OpenCodeIdleTimeoutError', data: { message: `No progress events for ${this.timeouts.idle_timeout_ms}ms; turn idle timed out` } } } });
+          this.handleSdkEvent({ type: 'session.execution.failed', data: { sessionID: sessionId, error: { name: 'OpenCodeIdleTimeoutError', data: { message: `No progress events for ${this.timeouts.idle_timeout_ms}ms; turn idle timed out` } } } });
         },
       });
       this.turnIdleGuard.reset();
@@ -394,8 +391,8 @@ export class OpenCodeRuntime {
           writeLog('[opencode-task]', `native compact idle timeout after ${this.timeouts.idle_timeout_ms}ms`);
           void this.client?.abort(sessionId).catch(() => undefined);
           this.handleSdkEvent({
-            type: 'session.error',
-            properties: {
+            type: 'session.execution.failed',
+            data: {
               sessionID: sessionId,
               error: {
                 name: 'OpenCodeIdleTimeoutError',
@@ -813,9 +810,9 @@ export class OpenCodeRuntime {
       this.eventSubscription = await client.subscribe({
         cwd: this.config.cwd,
         onEvent: (event) => this.handleSdkEvent(event),
-        onError: (error) => this.handleSdkEvent({ type: 'server.error', properties: { error, sessionID: this.agentSessionId } }),
-        onRetry: (error) => this.handleSdkEvent({ type: 'server.retry', properties: { error, sessionID: this.agentSessionId } }),
-        onDisconnect: (error) => this.handleSdkEvent({ type: 'server.error', properties: { error, sessionID: this.agentSessionId } }),
+        onError: (error) => this.handleSdkEvent({ type: 'server.error', data: { error, sessionID: this.agentSessionId } }),
+        onRetry: (error) => this.handleSdkEvent({ type: 'server.retry', data: { error, sessionID: this.agentSessionId } }),
+        onDisconnect: (error) => this.handleSdkEvent({ type: 'server.error', data: { error, sessionID: this.agentSessionId } }),
       });
     } catch (error) {
       throw error;
@@ -878,24 +875,21 @@ export class OpenCodeRuntime {
     if (type === 'server.heartbeat') {
       return;
     }
-    if (type === 'session.updated' || type === 'session.renamed') {
-      // OpenCode 首条用户消息后由后台 title agent 生成标题并通过 session.renamed（2.x）
-      // 或 session.updated（1.x）推送。在此提前消费，不走时间线投影。
+    if (type === 'session.renamed') {
+      // OpenCode 2.x 首条用户消息后由后台 title agent 生成标题并通过 session.renamed 推送。
+      // 在此提前消费，不走时间线投影。
       this.syncNativeSessionTitle(event);
     }
     const eventLower = type.toLowerCase();
-    const isCompactionCompletedEvent =
-      type === 'session.compaction.ended'
-      || type === 'session.next.compaction.ended'
-      || type === 'session.compacted';
+    const isCompactionCompletedEvent = type === 'session.compaction.ended';
     if (DEBUG_OPENCODE_EVENTS) {
       const eventJson = (() => { try { return JSON.stringify(event).slice(0, 2000) } catch { return String(event).slice(0, 2000) } })();
       process.stderr.write(`[opencode-debug] handleSdkEvent type=${type} sessionId=${eventSessionId ?? 'null'} activeSessionId=${activeSessionId ?? 'null'} event=${eventJson}\n`);
     }
-    if (eventLower.includes('cancel') || eventLower.includes('abort') || eventLower.includes('interrupt') || type === 'session.error') {
+    if (eventLower.includes('cancel') || eventLower.includes('abort') || eventLower.includes('interrupt') || type === 'session.execution.failed') {
       writeLog('[opencode-task]', `handleSdkEvent type=${type} eventSessionId=${eventSessionId ?? 'null'} activeSessionId=${activeSessionId ?? 'null'} event=${JSON.stringify(event).slice(0, 500)}`);
     }
-    if ((type === 'permission.updated' || type === 'permission.asked') && this.permissionClosing) {
+    if (type === 'permission.asked' && this.permissionClosing) {
       return;
     }
     this.syncGuardWithInteractiveState();
@@ -938,8 +932,7 @@ export class OpenCodeRuntime {
         eventIdFactory: this.eventIdFactory,
         streamingParts: this.streamingParts,
         toolNamesById: this.toolNamesById,
-        nextSection: this.nextSection,
-        idleStreamKind: this.idleStreamKind,
+        latestUsage: this.latestUsage,
       });
       for (const diagnosticEvent of diagnosticEvents) {
         this.emitEvent(diagnosticEvent);
@@ -948,9 +941,9 @@ export class OpenCodeRuntime {
       return;
     }
 
-    // Handle permission and question events from ANY session (including subagents)
+    // Handle permission and form events from ANY session (including subagents)
     // These must be processed before the session filter below.
-    if (type === 'permission.updated' || type === 'permission.asked') {
+    if (type === 'permission.asked') {
       this.handlePermissionEvent(event, eventSessionId, identity, payloadKey);
       if (identity) {
         this.rememberSeenEventId(identity);
@@ -959,7 +952,7 @@ export class OpenCodeRuntime {
       }
       return;
     }
-    if (type === 'question.asked' || type === 'form.created') {
+    if (type === 'form.created') {
       this.handleQuestionEvent(event, eventSessionId, identity, payloadKey);
       if (identity) {
         this.rememberSeenEventId(identity);
@@ -1008,26 +1001,7 @@ export class OpenCodeRuntime {
     if (terminalSessionId && this.terminalSessionIds.has(terminalSessionId) && isTerminalEventType(type)) {
       return;
     }
-    if (type === 'message.part.updated') {
-      const properties = asRecord(asRecord(event)?.properties);
-      const part = asRecord(properties?.part);
-      const partId = readString(part?.id);
-      // OpenCode emits `message.part.updated` for the compaction marker both when
-      // the part is created (compaction start) and again when it is finalized
-      // (compaction end). The final emit can land *after* the summary's
-      // `message.updated` has already cleared the gate, which would re-arm it with
-      // no later clear and suppress the entire post-compaction answer. Arm once per
-      // part id so the trailing update cannot resurrect the gate.
-      if (readString(part?.type) === 'compaction' && partId && !this.compactionPartIds.has(partId)) {
-        this.compactionPartIds.add(partId);
-        this.assistantMessageIdsBeforeCompaction.clear();
-        for (const id of this.assistantMessageIds) {
-          this.assistantMessageIdsBeforeCompaction.add(id);
-        }
-        this.compactionSummaryInFlight = true;
-      }
-    }
-    if (type === 'session.next.compaction.started' || type === 'session.compaction.started') {
+    if (type === 'session.compaction.started') {
       this.assistantMessageIdsBeforeCompaction.clear();
       for (const id of this.assistantMessageIds) {
         this.assistantMessageIdsBeforeCompaction.add(id);
@@ -1038,25 +1012,10 @@ export class OpenCodeRuntime {
       this.compactionSummaryInFlight = false;
       this.assistantMessageIdsBeforeCompaction.clear();
     }
-    if (type === 'message.updated') {
-      const properties = asRecord(asRecord(event)?.properties);
-      const info = asRecord(properties?.info);
-      const messageId = readString(info?.id);
-      if (messageId && readString(info?.role) === 'assistant') this.assistantMessageIds.add(messageId);
-      if (messageId && readString(info?.role) === 'user') this.userMessageIds.add(messageId);
-      if (
-        messageId
-        && readString(info?.role) === 'assistant'
-        && readString(info?.mode) === 'compaction'
-        && info?.summary === true
-      ) {
-        this.compactionSummaryMessageIds.add(messageId);
-        const completedTime = asRecord(info?.time)?.completed;
-        if (completedTime != null || readString(info?.finish) === 'stop') {
-          this.compactionSummaryInFlight = false;
-          this.assistantMessageIdsBeforeCompaction.clear();
-        }
-      }
+    if (type === 'session.step.started') {
+      const stepData = asRecord(asRecord(event)?.data);
+      const messageId = readString(stepData?.assistantMessageID);
+      if (messageId) this.assistantMessageIds.add(messageId);
     }
     if (toolId && this.terminalToolIds.has(toolId)) {
       return;
@@ -1095,8 +1054,7 @@ export class OpenCodeRuntime {
       eventIdFactory: this.eventIdFactory,
       streamingParts: this.streamingParts,
       toolNamesById: this.toolNamesById,
-      nextSection: this.nextSection,
-      idleStreamKind: this.idleStreamKind,
+      latestUsage: this.latestUsage,
     });
     const serialized = JSON.stringify(event);
     if (serialized.toLowerCase().includes('cancelled') || serialized.includes('Task cancelled') || serialized.includes('task was cancelled')) {
@@ -1113,7 +1071,7 @@ export class OpenCodeRuntime {
     if (isCompactionCompletedEvent && this.manualCompactionInFlight && activeSessionId) {
       // V2 compaction completion is not guaranteed to be followed by session.idle.
       // Feed the normal terminal path so the frontend also leaves its running state.
-      this.handleSdkEvent({ type: 'session.idle', properties: { sessionID: activeSessionId } });
+      this.handleSdkEvent({ type: 'session.idle', data: { sessionID: activeSessionId } });
       return;
     }
 
@@ -1146,9 +1104,9 @@ export class OpenCodeRuntime {
       if (pending && pending.sessionId === terminalSessionId) {
         writeLog('[opencode-task]', `handleSdkEvent RESOLVE_TURN type=${type}`);
         this.pendingTurnCompletion = undefined;
-        if (type === 'session.error' || type === 'session.execution.failed') {
+        if (type === 'session.execution.failed') {
           const record = asRecord(event);
-          const payload = asRecord(record?.data) ?? asRecord(record?.properties);
+          const payload = asRecord(record?.data);
           const errorData = payload?.error;
           const errorMsg = errorData instanceof Error
             ? errorData.message
@@ -1170,21 +1128,17 @@ export class OpenCodeRuntime {
     event: unknown,
     type: string,
     toolId: string | undefined,
-    toolStatus: string | undefined,
+    _toolStatus: string | undefined,
   ): void {
     const isToolRunningEvent =
-      (type === 'message.part.updated' && (toolStatus === 'pending' || toolStatus === 'running'))
-      || type === 'session.tool.called'
+      type === 'session.tool.called'
       || type === 'session.tool.progress';
     if (!isToolRunningEvent || !toolId) {
       return;
     }
     const record = asRecord(event);
     const data = asRecord(record?.data);
-    const properties = asRecord(record?.properties);
-    const part = asRecord(properties?.part);
-    const state = asRecord(part?.state);
-    const metadata = asRecord(data?.metadata) ?? asRecord(state?.metadata);
+    const metadata = asRecord(data?.metadata);
     const childSessionId =
       readString(metadata?.sessionId)
       ?? readString(metadata?.sessionID)
@@ -1216,8 +1170,8 @@ export class OpenCodeRuntime {
     this.syncGuardWithInteractiveState();
     void this.client?.abort(parentSessionId).catch(() => undefined);
     this.handleSdkEvent({
-      type: 'session.error',
-      properties: {
+      type: 'session.execution.failed',
+      data: {
         sessionID: parentSessionId,
         error: {
           name: 'OpenCodeProviderQuotaError',
@@ -1320,15 +1274,13 @@ export class OpenCodeRuntime {
     this.compactionSummaryMessageIds.clear();
     this.compactionSummaryInFlight = false;
     this.assistantMessageIdsBeforeCompaction.clear();
-    this.compactionPartIds.clear();
     this.runningToolIds.clear();
     this.pendingTaskToolCallIds.clear();
     this.childTaskToolIds.clear();
     this.assistantMessageIds.clear();
     this.userMessageIds.clear();
     this.streamingParts.clear();
-    this.nextSection.kind = 'idle';
-    this.idleStreamKind.kind = 'thinking';
+    this.latestUsage.current = null;
     this.turnStartedAt = Date.now();
     this.turnFirstSdkEventLogged = false;
     this.turnFirstMessageEventLogged = false;
@@ -1371,14 +1323,13 @@ export class OpenCodeRuntime {
     this.compactionSummaryMessageIds.clear();
     this.compactionSummaryInFlight = false;
     this.assistantMessageIdsBeforeCompaction.clear();
-    this.compactionPartIds.clear();
     this.runningToolIds.clear();
     this.childTaskToolIds.clear();
     this.assistantMessageIds.clear();
     this.userMessageIds.clear();
     this.streamingParts.clear();
-    this.nextSection.kind = 'idle';
-    this.idleStreamKind.kind = 'thinking';
+    this.toolNamesById.clear();
+    this.latestUsage.current = null;
     this.turnStartedAt = 0;
   }
 
@@ -1438,75 +1389,54 @@ export class OpenCodeRuntime {
     this.syncGuardWithInteractiveState();
   }
 
-  private handleQuestionEvent(event: unknown, eventSessionId: string | undefined, nativeRequestIdentity: string | undefined, nativePayloadFingerprint: string | undefined): void {
+  private handleQuestionEvent(event: unknown, eventSessionId: string | undefined, _nativeRequestIdentity: string | undefined, _nativePayloadFingerprint: string | undefined): void {
     const record = asRecord(event);
     const data = asRecord(record?.data);
     const form = asRecord(data?.form);
-    const properties = asRecord(record?.properties);
-    const requestId = readString(form?.id) ?? readString(properties?.id);
-    if (!requestId) {
+    const requestId = readString(form?.id);
+    if (!form || !requestId) {
       return;
     }
-    let normalizedQuestions: Array<{
+    const normalizedQuestions: Array<{
       question: string;
       header?: string;
       options: Array<{ label: string; description?: string }>;
       multiSelect: boolean;
     }> = [];
-    if (form) {
-      const formTitle = readString(form.title);
-      const rawFields = form.fields;
-      const entries: Array<[string, Record<string, unknown> | undefined]> = Array.isArray(rawFields)
-        ? rawFields.map((f, idx) => {
-            const fr = asRecord(f);
-            return [readString(fr?.id) ?? readString(fr?.name) ?? String(idx), fr];
-          })
-        : rawFields && typeof rawFields === 'object'
-          ? Object.entries(rawFields as Record<string, unknown>).map(([key, value]) => [key, asRecord(value)])
-          : [];
-      const fieldKeys: string[] = [];
-      for (const [key, fr] of entries) {
-        fieldKeys.push(key);
-        const opts = Array.isArray(fr?.options)
-          ? (fr.options as Array<Record<string, unknown>>).map((opt) => ({
-              label: String(opt.label ?? opt.value ?? ''),
-              ...(opt.description ? { description: String(opt.description) } : {}),
-            }))
-          : [];
-        normalizedQuestions.push({
-          question: readString(fr?.label) ?? readString(fr?.question) ?? readString(fr?.prompt) ?? formTitle ?? key,
-          header: readString(fr?.header) ?? formTitle,
-          options: opts,
-          multiSelect: fr?.multiple === true || readString(fr?.type) === 'multiselect',
-        });
-      }
-      if (fieldKeys.length > 0) {
-        this.pendingFormFieldKeys.set(requestId, fieldKeys);
-      }
-    } else {
-      const questions = readArray(properties?.questions);
-      if (!questions || questions.length === 0) {
-        return;
-      }
-      normalizedQuestions = questions.map((q: unknown) => {
-        const qr = asRecord(q);
-        const options = Array.isArray(qr?.options) ? (qr.options as Array<Record<string, unknown>>).map((opt) => ({
-          label: String(opt.label ?? ''),
-          ...(opt.description ? { description: String(opt.description) } : {}),
-        })) : [];
-        return {
-          question: readString(qr?.question) ?? '',
-          header: readString(qr?.header),
-          options,
-          multiSelect: qr?.multiple === true,
-        };
+    const formTitle = readString(form.title);
+    const rawFields = form.fields;
+    const entries: Array<[string, Record<string, unknown> | undefined]> = Array.isArray(rawFields)
+      ? rawFields.map((f, idx) => {
+          const fr = asRecord(f);
+          return [readString(fr?.id) ?? readString(fr?.name) ?? String(idx), fr];
+        })
+      : rawFields && typeof rawFields === 'object'
+        ? Object.entries(rawFields as Record<string, unknown>).map(([key, value]) => [key, asRecord(value)])
+        : [];
+    const fieldKeys: string[] = [];
+    for (const [key, fr] of entries) {
+      fieldKeys.push(key);
+      const opts = Array.isArray(fr?.options)
+        ? (fr.options as Array<Record<string, unknown>>).map((opt) => ({
+            label: String(opt.label ?? opt.value ?? ''),
+            ...(opt.description ? { description: String(opt.description) } : {}),
+          }))
+        : [];
+      normalizedQuestions.push({
+        question: readString(fr?.label) ?? readString(fr?.question) ?? readString(fr?.prompt) ?? formTitle ?? key,
+        header: readString(fr?.header) ?? formTitle,
+        options: opts,
+        multiSelect: fr?.multiple === true || readString(fr?.type) === 'multiselect',
       });
+    }
+    if (fieldKeys.length > 0) {
+      this.pendingFormFieldKeys.set(requestId, fieldKeys);
     }
     if (normalizedQuestions.length === 0) {
       return;
     }
     this.pendingQuestionIds.add(requestId);
-    const openCodeSessionId = eventSessionId ?? readString(form?.sessionID) ?? readString(properties?.sessionID);
+    const openCodeSessionId = eventSessionId ?? readString(form.sessionID);
     this.emitToolStarted(requestId, 'request_user_input', { questions: normalizedQuestions }, openCodeSessionId);
     this.emitEvent({
       type: 'user_input_requested',
@@ -1595,7 +1525,7 @@ export class OpenCodeRuntime {
             throw error;
           }
         }
-        this.handleSdkEvent({ type: 'session.interrupted', properties: { sessionID: sessionId } });
+        this.handleSdkEvent({ type: 'session.execution.interrupted', data: { sessionID: sessionId } });
       }
       // Stop means stop: child sessions run independently of the parent, so
       // abort them too, then surface every running child as failed.
@@ -1769,8 +1699,8 @@ function isAbortError(error: unknown): boolean {
 }
 
 function isFreeTierLimitRetry(event: unknown): boolean {
-  const properties = asRecord(asRecord(event)?.properties);
-  const status = asRecord(properties?.status);
+  const data = asRecord(asRecord(event)?.data);
+  const status = asRecord(data?.status);
   const action = asRecord(status?.action);
   return [readString(action?.reason), readString(status?.reason)]
     .filter(Boolean)
@@ -1778,8 +1708,8 @@ function isFreeTierLimitRetry(event: unknown): boolean {
 }
 
 function providerFailureMessage(event: unknown): string {
-  const properties = asRecord(asRecord(event)?.properties);
-  const status = asRecord(properties?.status);
+  const data = asRecord(asRecord(event)?.data);
+  const status = asRecord(data?.status);
   return readString(status?.message)
     ?? readString(asRecord(status?.action)?.message)
     ?? 'OpenCode 子任务因免费额度限制失败，请检查账户额度或订阅状态';
@@ -1798,10 +1728,7 @@ function isChildTerminalEventType(type: string): boolean {
   return type === 'session.idle'
     || type === 'session.execution.succeeded'
     || type === 'session.execution.failed'
-    || type === 'session.execution.interrupted'
-    || type === 'session.error'
-    || type === 'session.interrupted'
-    || type === 'session.aborted';
+    || type === 'session.execution.interrupted';
 }
 
 function isTerminalEventType(type: string): boolean {

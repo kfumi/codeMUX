@@ -1308,10 +1308,14 @@ pub(crate) fn build_ensure_session_command(
     if runtime_provider == crate::runtime::Provider::OpenCode
         && crate::runtime::types::opencode_is_legacy_v1(&runtime_ref.runtime_version)
     {
-        return Err(format!(
-            "当前已安装的 OpenCode {} 为 1.x 旧版本，与新版 CodeMUX 不兼容，请先在设置中升级到 OpenCode 2.x",
-            runtime_ref.runtime_version
-        ));
+        let err = crate::runtime::RuntimeError::compatibility_failed(
+            Some(crate::runtime::Provider::OpenCode),
+            format!(
+                "当前已安装的 OpenCode {} 为 1.x 旧版本，与新版 CodeMUX 不兼容，请升级到 OpenCode 2.x",
+                runtime_ref.runtime_version
+            ),
+        );
+        return Err(format!("[{}] {}", err.kind.as_str(), err.message));
     }
     cmd["runtimeRef"] = serde_json::to_value(runtime_ref).map_err(|error| {
         format!(
