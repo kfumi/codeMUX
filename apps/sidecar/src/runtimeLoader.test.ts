@@ -155,11 +155,11 @@ describe('runtimeLoader', () => {
       expect(resolveOpenCodeFromRuntime(loaded)).toBeUndefined();
     });
 
-    it('returns path when opencode binary exists in opencode-ai/bin', () => {
-      const runtimePath = path.join(tmpDir, 'opencode', '1.18.3');
+    it('returns path when opencode binary exists in @opencode/cli/bin', () => {
+      const runtimePath = path.join(tmpDir, 'opencode', '2.6.6');
       createRuntimePack(runtimePath);
 
-      const binDir = path.join(runtimePath, 'node_modules', 'opencode-ai', 'bin');
+      const binDir = path.join(runtimePath, 'node_modules', '@opencode', 'cli', 'bin');
       fs.mkdirSync(binDir, { recursive: true });
       const binaryName = process.platform === 'win32' ? 'opencode.exe' : 'opencode';
       fs.writeFileSync(path.join(binDir, binaryName), 'binary');
@@ -319,7 +319,7 @@ describe('runtimeLoader', () => {
     it('returns correct package name for each provider', () => {
       expect(sdkPackageName('claude_code')).toBe('@anthropic-ai/claude-agent-sdk');
       expect(sdkPackageName('codex')).toBe('@openai/codex');
-      expect(sdkPackageName('opencode')).toBe('@opencode-ai/sdk');
+      expect(sdkPackageName('opencode')).toBe('@opencode/client');
       expect(sdkPackageName('pi')).toBe('@earendil-works/pi-coding-agent');
     });
   });

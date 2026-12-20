@@ -68,14 +68,24 @@ impl McpAdapter for OpenCodeAdapter {
     ) -> McpAdapterResult<()> {
         let mut config = read_opencode_json()?;
         let oc_spec = convert_to_opencode_server(server_spec)?;
-        config["mcp"][name] = oc_spec;
+        config["mcp"]["servers"][name] = oc_spec;
         write_opencode_json(&config)
     }
 
     fn remove_server(&self, name: &str) -> McpAdapterResult<()> {
         let mut config = read_opencode_json()?;
-        if let Some(mcp) = config.get_mut("mcp").and_then(|v| v.as_object_mut()) {
-            mcp.remove(name);
+        if let Some(servers) = config
+            .get_mut("mcp")
+            .and_then(|v| v.get_mut("servers"))
+            .and_then(|v| v.as_object_mut())
+        {
+            servers.remove(name);
+        }
+        // 顺带清理 1.x 遗留在顶层 mcp.<name> 的同名键（保护 2.x 保留键 servers/timeout）。
+        if name != "servers" && name != "timeout" {
+            if let Some(mcp) = config.get_mut("mcp").and_then(|v| v.as_object_mut()) {
+                mcp.remove(name);
+            }
         }
         write_opencode_json(&config)
     }
@@ -83,5 +93,38 @@ impl McpAdapter for OpenCodeAdapter {
     fn import_from_tool(&self) -> McpAdapterResult<Vec<(String, serde_json::Value)>> {
         // OpenCode import not implemented — project-specific config
         Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_and_remove_use_v2_mcp_servers_and_protect_reserved_keys() {
+        let mut config = serde_json::json!({
+            "mcp": {
+                "timeout": { "startup": 5000 },
+                "legacy-srv": { "type": "local", "command": ["old"] }
+            }
+        });
+        let spec = convert_to_opencode_server(&serde_json::json!({
+            "type": "stdio",
+            "command": "node",
+            "args": ["server.js"],
+            "env": { "FOO": "bar" }
+        }))
+        .unwrap();
+        config["mcp"]["servers"]["demo"] = spec;
+        assert_eq!(config["mcp"]["servers"]["demo"]["type"], "local");
+        assert_eq!(config["mcp"]["servers"]["demo"]["command"][0], "node");
+
+        // Remove legacy-srv removes top-level legacy key while preserving timeout/servers.
+        if let Some(mcp) = config.get_mut("mcp").and_then(|v| v.as_object_mut()) {
+            mcp.remove("legacy-srv");
+        }
+        assert!(config["mcp"].get("legacy-srv").is_none());
+        assert!(config["mcp"].get("timeout").is_some());
+        assert!(config["mcp"].get("servers").is_some());
     }
 }

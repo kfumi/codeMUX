@@ -40,6 +40,9 @@ export class OpenCodeSubagentSource {
   private readonly unboundDeclarationsByMessageId = new Map<string, string>();
   /** Bindings and matched declarations by assistant messageID, for late subtask parts. */
   private readonly subagentsByMessageId = new Map<string, string>();
+  /** OpenCode 2.x parent-side tool names & inputs keyed by tool call id. */
+  private readonly parentToolNamesById = new Map<string, string>();
+  private readonly parentToolInputsById = new Map<string, { messageId?: string; input: Record<string, unknown> }>();
 
   constructor(private readonly eventIdFactory: () => string = () => crypto.randomUUID()) {}
 
@@ -49,7 +52,58 @@ export class OpenCodeSubagentSource {
    */
   observeParentEvent(event: unknown, context: OpenCodeSubagentContext = {}): CodeMuxSubagentEvent[] {
     const record = asRecord(event);
-    if (readString(record?.type) !== 'message.part.updated') return [];
+    const type = readString(record?.type);
+    if (type === 'session.tool.input.started') {
+      const data = asRecord(record?.data);
+      const id = readString(data?.id);
+      const name = readString(data?.name);
+      if (id && name) this.parentToolNamesById.set(id, name);
+      return [];
+    }
+    if (type === 'session.tool.called' || type === 'session.tool.progress') {
+      const data = asRecord(record?.data);
+      const toolUseId = readString(data?.id);
+      if (!toolUseId) return [];
+      const toolName = readString(data?.name) ?? this.parentToolNamesById.get(toolUseId) ?? '';
+      const messageId = readString(data?.assistantMessageID);
+      if (type === 'session.tool.called' && isOpenCodeTaskToolName(toolName)) {
+        const input = asRecord(data?.input) ?? {};
+        this.parentToolInputsById.set(toolUseId, { ...(messageId ? { messageId } : {}), input });
+      }
+      const metadata = asRecord(data?.metadata);
+      const childSessionId = readString(metadata?.sessionId)
+        ?? readString(metadata?.sessionID)
+        ?? readString(metadata?.session_id);
+      if (!childSessionId) return [];
+      const cached = this.parentToolInputsById.get(toolUseId);
+      if (!cached && !isOpenCodeTaskToolName(toolName)) return [];
+      const input = cached?.input ?? asRecord(data?.input) ?? {};
+      const title = readString(input.subagent_type) ?? readString(input.agent);
+      const description = readString(input.description);
+      const prompt = readString(input.prompt);
+      const binding = {
+        toolUseId,
+        childSessionId,
+        ...(messageId ?? cached?.messageId ? { messageId: messageId ?? cached?.messageId } : {}),
+        ...(title || description || prompt
+          ? {
+              declaration: {
+                kind: 'declared' as const,
+                taskId: toolUseId,
+                toolUseIds: [toolUseId],
+                ...(title ? { title } : {}),
+                ...(description ? { description } : {}),
+                ...(prompt ? { prompt } : {}),
+                isWorkflow: false,
+                provider: 'opencode' as const,
+              },
+            }
+          : {}),
+      };
+      const observations = this.observeTaskToolBinding(binding);
+      return observations.length > 0 ? this.fold(observations, context) : [];
+    }
+    if (type !== 'message.part.updated') return [];
     const part = asRecord(asRecord(record?.properties)?.part);
     if (!part) return [];
 
@@ -144,6 +198,8 @@ export class OpenCodeSubagentSource {
     this.childStates.clear();
     this.unboundDeclarationsByMessageId.clear();
     this.subagentsByMessageId.clear();
+    this.parentToolNamesById.clear();
+    this.parentToolInputsById.clear();
   }
 
   private observeTaskToolBinding(binding: NonNullable<ReturnType<typeof observeOpenCodeTaskToolPart>>): SubagentObservation[] {

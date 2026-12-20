@@ -364,4 +364,48 @@ describe('OpenCodeSubagentSource assistant envelopes', () => {
       content: [{ type: 'text', text: '结论如下' }],
     });
   });
+
+  it('binds and projects OpenCode 2.x parent tool.progress and child execution events', () => {
+    const source = new OpenCodeSubagentSource(() => 'event-v2');
+    expect(source.observeParentEvent({
+      id: 'e1',
+      type: 'session.tool.input.started',
+      data: { sessionID: 'parent-1', assistantMessageID: 'msg-p1', id: 'call-task-1', name: 'Task' },
+    }, {})).toEqual([]);
+    expect(source.observeParentEvent({
+      id: 'e2',
+      type: 'session.tool.called',
+      data: { sessionID: 'parent-1', assistantMessageID: 'msg-p1', id: 'call-task-1', input: { agent: 'Explore', description: 'Inspect repo', prompt: 'Check files' } },
+    }, {})).toEqual([]);
+    const bound = source.observeParentEvent({
+      id: 'e3',
+      type: 'session.tool.progress',
+      data: { sessionID: 'parent-1', assistantMessageID: 'msg-p1', id: 'call-task-1', metadata: { sessionID: 'child-v2-1' } },
+    }, {});
+    expect(bound.length).toBeGreaterThan(0);
+    expect(source.isChildSession('child-v2-1')).toBe(true);
+
+    source.observeChildEvent({
+      id: 'c1',
+      type: 'session.step.started',
+      data: { sessionID: 'child-v2-1', assistantMessageID: 'msg-c1', model: { id: 'gpt-5', providerID: 'codemux-openai' } },
+    }, 'child-v2-1', {});
+    const childText = source.observeChildEvent({
+      id: 'c2',
+      type: 'session.text.ended',
+      data: { sessionID: 'child-v2-1', assistantMessageID: 'msg-c1', ordinal: 0, text: 'Found 3 files' },
+    }, 'child-v2-1', {});
+    expect(childText.filter(isTimeline)[0]?.event).toMatchObject({
+      type: 'assistant_message',
+      model: 'gpt-5',
+      content: [{ type: 'text', text: 'Found 3 files' }],
+    });
+
+    const finished = source.observeChildEvent({
+      id: 'c3',
+      type: 'session.execution.succeeded',
+      data: { sessionID: 'child-v2-1' },
+    }, 'child-v2-1', {});
+    expect(finished.some((e) => e.type === 'subagent_upsert' && e.status === 'completed')).toBe(true);
+  });
 });

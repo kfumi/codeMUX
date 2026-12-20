@@ -240,12 +240,25 @@ fn build_status_message(
         }
         RuntimeStatus::Missing => format!("{} 尚未安装，点击安装按钮获取", provider.label()),
         RuntimeStatus::Corrupted => format!("{} Runtime 损坏，需要修复", provider.label()),
-        RuntimeStatus::Outdated => format!(
-            "{} {} 可更新到 {}",
-            provider.label(),
-            info.current_version.as_deref().unwrap_or("未知版本"),
-            info.latest_version.as_deref().unwrap_or("最新版本")
-        ),
+        RuntimeStatus::Outdated => {
+            if provider == Provider::OpenCode {
+                if let Some(current) = info.current_version.as_deref() {
+                    if crate::runtime::types::opencode_is_legacy_v1(current) {
+                        return format!(
+                            "OpenCode {} 为旧版 1.x，已不兼容，请升级到 OpenCode 2.x（{}）",
+                            current,
+                            info.latest_version.as_deref().unwrap_or("最新版本")
+                        );
+                    }
+                }
+            }
+            format!(
+                "{} {} 可更新到 {}",
+                provider.label(),
+                info.current_version.as_deref().unwrap_or("未知版本"),
+                info.latest_version.as_deref().unwrap_or("最新版本")
+            )
+        }
         RuntimeStatus::Ready => format!(
             "{} {} 已就绪",
             provider.label(),
@@ -450,11 +463,32 @@ fn chrono_now() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::chrono_now;
+    use super::{build_status_message, chrono_now};
+    use crate::runtime::npm::NpmRuntimeStatusInfo;
+    use crate::runtime::types::{NodeDetection, Provider, RuntimeStatus};
 
     #[test]
     fn check_timestamp_is_human_readable_rfc3339() {
         let timestamp = chrono_now();
         assert!(chrono::DateTime::parse_from_rfc3339(&timestamp).is_ok());
+    }
+
+    #[test]
+    fn build_status_message_flags_legacy_opencode_v1_as_incompatible() {
+        let info = NpmRuntimeStatusInfo {
+            provider: Provider::OpenCode,
+            status: RuntimeStatus::Outdated,
+            current_version: Some("1.19.6".to_string()),
+            install_path: None,
+            latest_version: Some("2.6.6".to_string()),
+            available_versions: vec!["2.6.6".to_string()],
+            node: NodeDetection::from_version(Some("v22.20.0".to_string()), None),
+            integrity_ok: false,
+        };
+        let msg = build_status_message(Provider::OpenCode, RuntimeStatus::Outdated, &info);
+        assert!(msg.contains("1.19.6"));
+        assert!(msg.contains("1.x"));
+        assert!(msg.contains("2.x"));
+        assert!(msg.contains("2.6.6"));
     }
 }

@@ -45,14 +45,8 @@ declare module '@anthropic-ai/claude-agent-sdk' {
     | undefined;
 }
 
-declare module '@opencode-ai/sdk' {
-  export type Config = any;
-}
-
-declare module '@opencode-ai/sdk/client' {
-  export const createOpencodeClient: (...args: any[]) => any;
-}
-
-declare module '@opencode-ai/sdk/server' {
-  export const createOpencodeServer: (...args: any[]) => Promise<any>;
+declare module '@opencode/client' {
+  export const OpenCode: {
+    make: (...args: any[]) => any;
+  };
 }

@@ -142,6 +142,7 @@
 | [2026-11-06-terminal-dock-registry.md](specs/2026-11-06-terminal-dock-registry.md) | 终端系统重构：registry 所有权与底部 Dock（取代 2026-08-19 的实现口径） |
 | [2026-11-14-activity-run-collapsible-groups.md](specs/2026-11-14-activity-run-collapsible-groups.md) | 连续思考与工具的 Activity Run 折叠分组 |
 | [2026-12-02-debug-logging-and-session-delete-options.md](specs/2026-12-02-debug-logging-and-session-delete-options.md) | 调试日志/开发者模式开关、会话删除原生勾选与子智能体空闲守卫挂起 |
+| [2026-12-20-opencode-2-upgrade.md](specs/2026-12-20-opencode-2-upgrade.md) | OpenCode 2.0 接入升级设计（托管 `@opencode/cli` + `@opencode/client`、2.x 协议与 `opencode.db` V2 Schema） |
 
 ### plans
 
@@ -183,6 +184,7 @@
 | [2026-09-19-pi-message-display-alignment.md](plans/2026-09-19-pi-message-display-alignment.md) | pi 桌面对话消息展示对齐(工具/思考分组/计时/状态/间距/Markdown) |
 | [2026-09-28-pi-agent-integration-optimizations.md](plans/2026-09-28-pi-agent-integration-optimizations.md) | pi 接入优化(codeg 对照走查与本机实测):思考档位静默失效、视觉附件被丢弃、项目信任显式化 |
 | [2026-11-06-terminal-dock-registry.md](plans/2026-11-06-terminal-dock-registry.md) | 终端系统重构实施计划：registry + 底部 Dock，分 6 票 |
+| [2026-12-20-opencode-2-upgrade.md](plans/2026-12-20-opencode-2-upgrade.md) | OpenCode 2.0 接入升级实施计划（Phase 0–6：实测核验、Runtime 托管、Sidecar、历史 V2 Schema、MCP/Skills 与门禁） |
 
 ### tickets(按 feature 分组)
 

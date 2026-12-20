@@ -50,6 +50,15 @@ impl NpmRuntimeSpec {
                 format!("npm 版本号格式无效：{}", version),
             ));
         }
+        if provider == Provider::OpenCode && super::types::opencode_is_legacy_v1(version) {
+            return Err(RuntimeError::compatibility_failed(
+                Some(provider),
+                format!(
+                    "OpenCode {} 为不再兼容的 1.x 版本，请安装 OpenCode 2.x",
+                    version
+                ),
+            ));
+        }
 
         let packages = match provider {
             Provider::ClaudeCode => {
@@ -57,16 +66,19 @@ impl NpmRuntimeSpec {
             }
             Provider::Codex => vec![format!("@openai/codex@{}", version)],
             Provider::OpenCode => vec![
-                format!("@opencode-ai/sdk@{}", version),
-                format!("opencode-ai@{}", version),
+                format!("@opencode/client@{}", version),
+                format!("@opencode/cli@{}", version),
             ],
             Provider::Pi => vec![format!("@earendil-works/pi-coding-agent@{}", version)],
         };
 
-        let key_files = vec![
+        let mut key_files = vec![
             "package.json".to_string(),
             format!("node_modules/{}/package.json", primary_package(provider)),
         ];
+        if provider == Provider::OpenCode {
+            key_files.push("node_modules/@opencode/cli/package.json".to_string());
+        }
 
         Ok(Self {
             provider,
@@ -82,7 +94,7 @@ fn primary_package(provider: Provider) -> &'static str {
     match provider {
         Provider::ClaudeCode => "@anthropic-ai/claude-agent-sdk",
         Provider::Codex => "@openai/codex",
-        Provider::OpenCode => "@opencode-ai/sdk",
+        Provider::OpenCode => "@opencode/client",
         // pi 0.74 起发包从 `@mariozechner/pi-coding-agent`（已 deprecated，停更于 0.73.1）
         // 迁移到 `@earendil-works/pi-coding-agent`，CodeMUX 一律从新包安装。
         //
@@ -95,6 +107,21 @@ fn primary_package(provider: Provider) -> &'static str {
         // 常量可断言；被钉住的是**包名与入口相对路径**（见本文件与 `runtime/resolver.rs`
         // 的 `pi_runtime_*` 测试）。
         Provider::Pi => "@earendil-works/pi-coding-agent",
+    }
+}
+
+pub(crate) fn opencode_candidate_binaries() -> Vec<String> {
+    if cfg!(target_os = "windows") {
+        vec![
+            "node_modules/@opencode/cli/bin/opencode.exe".to_string(),
+            "node_modules/.bin/opencode.cmd".to_string(),
+        ]
+    } else {
+        vec![
+            "node_modules/@opencode/cli/bin/opencode".to_string(),
+            "node_modules/@opencode/cli/bin/opencode.exe".to_string(),
+            "node_modules/.bin/opencode".to_string(),
+        ]
     }
 }
 
@@ -172,14 +199,7 @@ fn candidate_binaries(provider: Provider) -> Vec<String> {
                 })
                 .collect()
         }
-        Provider::OpenCode => {
-            let binary = if cfg!(target_os = "windows") {
-                "opencode.exe"
-            } else {
-                "opencode"
-            };
-            vec![format!("node_modules/opencode-ai/bin/{}", binary)]
-        }
+        Provider::OpenCode => opencode_candidate_binaries(),
         // `@earendil-works/pi-coding-agent` 是纯 Node 包：bin 入口为 bun bundle 的
         // `dist/bundle/cli.js`（无平台二进制），以该文件作为关键完整性凭证。
         // 运行时由 sidecar 以其自身 node 进程启动。
@@ -798,6 +818,14 @@ where
             .unwrap_or(false);
         let status = match (&current_version, integrity_ok) {
             (None, _) => RuntimeStatus::Missing,
+            // OpenCode 1.x 旧 Runtime 与 2.x 协议不兼容：显式标记为 Outdated（引导用户
+            // 点击升级按钮安装 2.x），而非 Corrupted。
+            (Some(current), false)
+                if provider == Provider::OpenCode
+                    && super::types::opencode_is_legacy_v1(current) =>
+            {
+                RuntimeStatus::Outdated
+            }
             (Some(_), false) => RuntimeStatus::Corrupted,
             (Some(current), true)
                 if latest_version
@@ -1413,11 +1441,12 @@ mod tests {
             vec!["@openai/codex@0.139.0"]
         );
         assert_eq!(
-            NpmRuntimeSpec::for_version(Provider::OpenCode, "1.18.3")
+            NpmRuntimeSpec::for_version(Provider::OpenCode, "2.6.6")
                 .unwrap()
                 .packages,
-            vec!["@opencode-ai/sdk@1.18.3", "opencode-ai@1.18.3"]
+            vec!["@opencode/client@2.6.6", "@opencode/cli@2.6.6"]
         );
+        assert!(NpmRuntimeSpec::for_version(Provider::OpenCode, "1.19.6").is_err());
         assert_eq!(
             NpmRuntimeSpec::for_version(Provider::Pi, "1.2.3")
                 .unwrap()

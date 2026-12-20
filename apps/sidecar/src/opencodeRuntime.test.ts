@@ -4,59 +4,61 @@ import type { OpenCodeSessionConfig, OpenCodeSessionMapping } from './types.js';
 import { OpenCodeRuntime } from './opencodeRuntime.js';
 import {
   officialOpenCodeSdkPort,
+  openCodeServerLauncher,
   type OpenCodeSdkPort,
   type OpenCodeSdkStartFailure,
 } from './opencodeSdk.js';
 import { ASK_USER_QUESTION_IGNORED_MESSAGE } from './askUserQuestionCancel.js';
 
 const sdkMocks = vi.hoisted(() => {
-  const prompt = vi.fn().mockResolvedValue({ data: { info: {}, parts: [] } });
-  const promptAsync = vi.fn().mockResolvedValue({ data: {} });
+  const prompt = vi.fn().mockResolvedValue({ id: 'inbox-1' });
+  const switchModel = vi.fn().mockResolvedValue(undefined);
+  const switchAgent = vi.fn().mockResolvedValue(undefined);
   const session = {
-    create: vi.fn().mockResolvedValue({ data: { id: 'mock-session' } }),
-    get: vi.fn().mockResolvedValue({ data: { id: 'mock-session' } }),
-    fork: vi.fn().mockResolvedValue({ data: { id: 'mock-forked-session' } }),
-    delete: vi.fn().mockResolvedValue({ data: true }),
+    create: vi.fn().mockResolvedValue({ id: 'mock-session' }),
+    get: vi.fn().mockResolvedValue({ id: 'mock-session' }),
+    fork: vi.fn().mockResolvedValue({ id: 'mock-forked-session' }),
+    remove: vi.fn().mockResolvedValue(undefined),
     prompt,
-    promptAsync,
-    abort: vi.fn().mockResolvedValue({ data: true }),
+    switchModel,
+    switchAgent,
+    interrupt: vi.fn().mockResolvedValue({ interrupted: true }),
+    active: vi.fn().mockResolvedValue({}),
   };
   const client = { session };
   const createClient = vi.fn().mockReturnValue(client);
   const createServer = vi.fn().mockResolvedValue({
     url: 'http://127.0.0.1:4097',
+    password: 'mock-password',
     close: vi.fn().mockResolvedValue(undefined),
   });
   const runtimeRef = {
     provider: 'opencode',
     runtimeRoot: 'D:/runtimes',
-    runtimePath: 'D:/runtimes/opencode/1.18.3',
-    runtimeVersion: '1.18.3',
+    runtimePath: 'D:/runtimes/opencode/2.6.6',
+    runtimeVersion: '2.6.6',
   };
   const runtimeLoaded = {
     ref: runtimeRef,
-    nodeModulesPath: 'D:/runtimes/opencode/1.18.3/node_modules',
+    nodeModulesPath: 'D:/runtimes/opencode/2.6.6/node_modules',
     runtimeRequire: vi.fn((packageName: string) => {
-      if (packageName === '@opencode-ai/sdk/client') return { createOpencodeClient: createClient };
-      if (packageName === '@opencode-ai/sdk/server') return { createOpencodeServer: createServer };
+      if (packageName === '@opencode/client') return { OpenCode: { make: createClient } };
       throw new Error(`unexpected runtime package: ${packageName}`);
     }),
   };
-  return { prompt, promptAsync, createClient, createServer, client, runtimeRef, runtimeLoaded };
+  return { prompt, switchModel, switchAgent, createClient, createServer, client, runtimeRef, runtimeLoaded };
 });
 
-vi.mock('@opencode-ai/sdk/client', () => ({
-  createOpencodeClient: sdkMocks.createClient,
-}));
-vi.mock('@opencode-ai/sdk/server', () => ({
-  createOpencodeServer: sdkMocks.createServer,
-}));
 vi.mock('./runtimeLoader.js', () => ({
   loadProviderRuntime: vi.fn().mockReturnValue(sdkMocks.runtimeLoaded),
   isRuntimeError: vi.fn().mockReturnValue(false),
 }));
 vi.mock('./opencodeExecutable.js', () => ({
-  prepareOpenCodeExecutable: vi.fn(),
+  prepareOpenCodeExecutable: vi.fn().mockReturnValue({
+    executablePath: 'D:/runtimes/opencode/2.6.6/node_modules/@opencode/cli/bin/opencode.exe',
+    pathEntry: 'D:/runtimes/opencode/2.6.6/node_modules/@opencode/cli/bin',
+    source: 'runtime',
+  }),
 }));
 
 function createConfig(overrides: Partial<OpenCodeSessionConfig> = {}): OpenCodeSessionConfig {
@@ -321,6 +323,7 @@ describe('OpenCodeRuntime', () => {
     await runtime.respondToQuestion('question-1', [['__cancelled__']]);
 
     expect(respondToQuestion).toHaveBeenCalledWith({
+      sessionId: 'opencode-new',
       requestId: 'question-1',
       answers: [[ASK_USER_QUESTION_IGNORED_MESSAGE]],
       directory: 'D:/workspace/demo',
@@ -1248,8 +1251,10 @@ describe('OpenCodeRuntime', () => {
 
   it('bounds official adapter startup cleanup and preserves the server for runtime retry', async () => {
     const serverClose = vi.fn(() => new Promise<void>(() => undefined));
+    openCodeServerLauncher.spawn = sdkMocks.createServer;
     sdkMocks.createServer.mockResolvedValueOnce({
       url: 'http://127.0.0.1:4098',
+      password: 'mock-password',
       close: serverClose,
     });
     sdkMocks.createClient.mockImplementationOnce(() => {
@@ -1269,8 +1274,10 @@ describe('OpenCodeRuntime', () => {
     await runtime.shutdown().catch(() => undefined);
     expect(serverClose).toHaveBeenCalledTimes(2);
   });
-  it('maps the official adapter prompt body and images to OpenCode SDK parts', async () => {
-    sdkMocks.promptAsync.mockClear();
+  it('maps the official adapter prompt body and images to OpenCode 2.x prompt files', async () => {
+    openCodeServerLauncher.spawn = sdkMocks.createServer;
+    sdkMocks.prompt.mockClear();
+    sdkMocks.switchModel.mockClear();
     const resources = await officialOpenCodeSdkPort.start({ cwd: 'D:/workspace/demo', provider: 'codemux-openai', model: 'model-1', credentialSource: 'none', runtimeRef: sdkMocks.runtimeRef });
 
     await resources.client.prompt({
@@ -1282,27 +1289,26 @@ describe('OpenCodeRuntime', () => {
       model: 'gpt-5',
     });
 
-    expect(sdkMocks.promptAsync).toHaveBeenCalledWith({
-      path: { id: 'opencode-new' },
-      query: { directory: 'D:/workspace/demo' },
-      body: {
-        model: { providerID: 'codemux-openai', modelID: 'gpt-5' },
-        parts: [
-          { type: 'text', text: 'payload text' },
-          { type: 'file', mime: 'image/png', filename: 'diagram.png', url: 'data:image/png;base64,abc' },
-        ],
-      },
+    expect(sdkMocks.switchModel).toHaveBeenCalledWith({
+      sessionID: 'opencode-new',
+      model: { providerID: 'codemux-openai', id: 'gpt-5' },
+    });
+    expect(sdkMocks.prompt).toHaveBeenCalledWith({
+      sessionID: 'opencode-new',
+      text: 'payload text',
+      files: [
+        { uri: 'data:image/png;base64,abc', source: { type: 'inline' }, name: 'diagram.png' },
+      ],
     });
   });
 
-  it('formats structured SDK errors without falling back to object stringification', async () => {
-    sdkMocks.client.session.create.mockResolvedValueOnce({
-      error: { code: 404, message: 'session unavailable' },
-    });
+  it('propagates SDK errors from session.create', async () => {
+    openCodeServerLauncher.spawn = sdkMocks.createServer;
+    sdkMocks.client.session.create.mockRejectedValueOnce(new Error('session unavailable'));
     const resources = await officialOpenCodeSdkPort.start({ cwd: 'D:/workspace/demo', provider: 'codemux-openai', model: 'model-1', credentialSource: 'none', runtimeRef: sdkMocks.runtimeRef });
 
     await expect(resources.client.createSession({ cwd: 'D:/workspace/demo' })).rejects.toThrow(
-      'OpenCode session creation failed: {"code":404,"message":"session unavailable"}',
+      'session unavailable',
     );
   });
   it('interrupts an active task and treats abort rejection as an expected interruption', async () => {
@@ -1942,6 +1948,83 @@ describe('OpenCodeRuntime', () => {
     // 首次（init 内）失败不记账，send 必须重试，避免会话默认 agent 停留在旧值。
     expect(client.switchAgent).toHaveBeenCalledTimes(2);
     expect(client.prompt).toHaveBeenCalledWith(expect.objectContaining({ agent: 'plan' }));
+    await runtime.shutdown().catch(() => undefined);
+  });
+
+  it('propagates 2.x toolNamesById through main event stream so session.tool.called keeps real tool name', async () => {
+    const emitted: Array<Record<string, unknown>> = [];
+    const { port, client } = createPort();
+    let onEvent!: (event: unknown) => void;
+    client.subscribe = vi.fn(async ({ onEvent: cb }) => {
+      onEvent = cb;
+      return { close: vi.fn() };
+    });
+    client.prompt = vi.fn(async () => {
+      onEvent({ id: 'ev-1', type: 'session.tool.input.started', data: { sessionID: 'opencode-new', assistantMessageID: 'msg-1', id: 'call-v2-1', name: 'read_file' } });
+      onEvent({ id: 'ev-2', type: 'session.tool.called', data: { sessionID: 'opencode-new', assistantMessageID: 'msg-1', id: 'call-v2-1', input: { path: 'README.md' }, executed: false } });
+      onEvent({ id: 'ev-3', type: 'session.tool.success', data: { sessionID: 'opencode-new', assistantMessageID: 'msg-1', id: 'call-v2-1', content: [{ type: 'text', text: 'ok' }], executed: true } });
+      onEvent({ id: 'ev-4', type: 'session.execution.succeeded', data: { sessionID: 'opencode-new' } });
+    });
+
+    const runtime = new OpenCodeRuntime(createConfig(), port, { emitEvent: (e) => emitted.push(e as Record<string, unknown>) });
+    await runtime.start();
+    await runtime.sendInput('read readme');
+
+    const toolStarted = emitted.find((e) => e.type === 'tool_started' && e.tool_use_id === 'call-v2-1');
+    expect(toolStarted).toMatchObject({ name: 'read_file', input: { path: 'README.md' } });
+    await runtime.shutdown().catch(() => undefined);
+  });
+
+  it('maps 2.x form.created fields to answerMap on reply and calls cancelQuestion on cancel', async () => {
+    const { port, client } = createPort();
+    const cancelQuestion = vi.fn().mockResolvedValue(undefined);
+    const respondToQuestion = vi.fn().mockResolvedValue(undefined);
+    client.cancelQuestion = cancelQuestion;
+    client.respondToQuestion = respondToQuestion;
+    let onEvent!: (event: unknown) => void;
+    client.subscribe = vi.fn(async ({ onEvent: cb }) => {
+      onEvent = cb;
+      return { close: vi.fn() };
+    });
+
+    const runtime = new OpenCodeRuntime(createConfig(), port);
+    await runtime.start();
+
+    onEvent({
+      id: 'ev-form-1',
+      type: 'form.created',
+      data: {
+        form: {
+          id: 'form-1',
+          sessionID: 'opencode-new',
+          title: 'Deploy target',
+          fields: {
+            env: { label: 'Environment', options: [{ label: 'staging' }, { label: 'prod' }] },
+          },
+        },
+      },
+    });
+    await runtime.respondToQuestion('form-1', [['staging']]);
+    expect(respondToQuestion).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'opencode-new',
+      requestId: 'form-1',
+      answerMap: { env: 'staging' },
+    }));
+
+    onEvent({
+      id: 'ev-form-2',
+      type: 'form.created',
+      data: {
+        form: {
+          id: 'form-2',
+          sessionID: 'opencode-new',
+          title: 'Confirm',
+          fields: [{ id: 'confirm', label: 'Proceed?' }],
+        },
+      },
+    });
+    await runtime.respondToQuestion('form-2', [['__cancelled__']]);
+    expect(cancelQuestion).toHaveBeenCalledWith({ sessionId: 'opencode-new', requestId: 'form-2' });
     await runtime.shutdown().catch(() => undefined);
   });
 });

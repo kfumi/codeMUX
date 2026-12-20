@@ -20,14 +20,81 @@ export interface ClaudeSdkModule {
   getSessionInfo?: typeof import('@anthropic-ai/claude-agent-sdk').getSessionInfo;
 }
 
-/** OpenCode SDK client 模块导出。 */
-export interface OpenCodeClientSdkModule {
-  createOpencodeClient: typeof import('@opencode-ai/sdk/client').createOpencodeClient;
+/** OpenCode 2.x `@opencode/client` Promise 客户端最小类型契约。 */
+export interface OpenCodeV2Client {
+  session: {
+    create(input?: {
+      location?: { directory: string };
+      model?: { providerID: string; id: string; variant?: string };
+      agent?: string;
+    }): Promise<{ id: string; agent?: string }>;
+    get(input: { sessionID: string }): Promise<{ id: string; agent?: string }>;
+    remove(input: { sessionID: string }): Promise<void>;
+    fork(input: { sessionID: string; before?: string }): Promise<{ id: string }>;
+    prompt(input: {
+      sessionID: string;
+      text: string;
+      files?: Array<{
+        uri: string;
+        source?: { type: 'inline' } | { type: 'uri'; uri: string };
+        name?: string;
+      }>;
+      delivery?: 'steer' | 'queue';
+    }): Promise<{ id: string }>;
+    compact(input: { sessionID: string; delivery?: 'steer' | 'queue' }): Promise<unknown>;
+    interrupt(input: { sessionID: string; resume?: boolean }): Promise<unknown>;
+    switchAgent(input: { sessionID: string; agent: string }): Promise<void>;
+    switchModel(input: {
+      sessionID: string;
+      model: { providerID: string; id: string; variant?: string };
+    }): Promise<void>;
+    revert: {
+      stage(input: { sessionID: string; messageID: string; files?: boolean }): Promise<unknown>;
+      commit(input: { sessionID: string }): Promise<void>;
+      clear(input: { sessionID: string }): Promise<void>;
+    };
+    active(): Promise<Record<string, { type: string }>>;
+    form: {
+      reply(input: {
+        sessionID: string;
+        formID: string;
+        answer: Record<string, string | number | boolean | ReadonlyArray<string>>;
+      }): Promise<void>;
+      cancel(input: { sessionID: string; formID: string }): Promise<void>;
+    };
+  };
+  message: {
+    list(input: {
+      sessionID: string;
+      limit?: number;
+      order?: 'asc' | 'desc';
+      cursor?: string;
+    }): Promise<{ data: Array<{ id: string; type?: string }> }>;
+  };
+  permission: {
+    reply(input: {
+      sessionID: string;
+      requestID: string;
+      decision: 'once' | 'always' | 'reject';
+      message?: string;
+    }): Promise<void>;
+  };
+  event: {
+    subscribe(options?: {
+      signal?: AbortSignal;
+      onActivity?: () => void;
+    }): AsyncIterable<unknown>;
+  };
 }
 
-/** OpenCode SDK server 模块导出。 */
-export interface OpenCodeServerSdkModule {
-  createOpencodeServer: typeof import('@opencode-ai/sdk/server').createOpencodeServer;
+/** OpenCode 2.x `@opencode/client` 模块导出。 */
+export interface OpenCodeClientSdkModule {
+  OpenCode: {
+    make(options: {
+      baseUrl: string;
+      headers?: Record<string, string>;
+    }): OpenCodeV2Client;
+  };
 }
 
 /** 从托管 Runtime 加载指定 SDK 模块。 */
@@ -60,16 +127,9 @@ export function loadClaudeSdk(loaded: RuntimeLoadResult | null): Promise<ClaudeS
   return loadSdkModule<ClaudeSdkModule>(loaded, '@anthropic-ai/claude-agent-sdk', 'Claude Code');
 }
 
-/** 从托管 Runtime 加载 OpenCode SDK client。 */
+/** 从托管 Runtime 加载 OpenCode 2.x `@opencode/client`。 */
 export function loadOpenCodeClientSdk(
   loaded: RuntimeLoadResult | null,
 ): Promise<OpenCodeClientSdkModule> {
-  return loadSdkModule<OpenCodeClientSdkModule>(loaded, '@opencode-ai/sdk/client', 'OpenCode');
-}
-
-/** 从托管 Runtime 加载 OpenCode SDK server。 */
-export function loadOpenCodeServerSdk(
-  loaded: RuntimeLoadResult | null,
-): Promise<OpenCodeServerSdkModule> {
-  return loadSdkModule<OpenCodeServerSdkModule>(loaded, '@opencode-ai/sdk/server', 'OpenCode');
+  return loadSdkModule<OpenCodeClientSdkModule>(loaded, '@opencode/client', 'OpenCode');
 }

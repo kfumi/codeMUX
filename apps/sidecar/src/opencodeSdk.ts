@@ -1,22 +1,67 @@
-import type { Config } from '@opencode-ai/sdk';
-import type { PiMcpServers } from './piMcp.js';
+import { spawn, type ChildProcess } from 'node:child_process';
 import * as path from 'node:path';
+import type { PiMcpServers } from './piMcp.js';
 import { formatAdditionalDirectoriesPrompt } from './additionalDirectories.js';
 import { prepareOpenCodeExecutable } from './opencodeExecutable.js';
 import type { AgentInputImage, AgentInputPayload } from './agentInputPayload.js';
 import type { OpenCodeNativePermissionResponse } from './opencodePermissions.js';
 import type { AgentPlanMode, SidecarPermissionConfig } from './agentPermissions.js';
 import { loadProviderRuntime, isRuntimeError, type RuntimeLoadResult } from './runtimeLoader.js';
-import { loadOpenCodeClientSdk, loadOpenCodeServerSdk } from './sdkLoader.js';
+import { loadOpenCodeClientSdk, type OpenCodeV2Client } from './sdkLoader.js';
 import type { ProviderRuntimeRef } from './runtimeContract.js';
 import { DEBUG_OPENCODE_EVENTS } from './writeLog.js';
 
+export interface OpenCodeV2ProviderModelConfig {
+  id?: string;
+  name?: string;
+  limit?: {
+    context?: number;
+    input?: number;
+    output?: number;
+  };
+  modalities?: {
+    input: string[];
+    output: string[];
+  };
+}
+
+export interface OpenCodeV2ProviderConfig {
+  name?: string;
+  package?: string;
+  env?: string[];
+  settings?: Record<string, unknown>;
+  models?: Record<string, OpenCodeV2ProviderModelConfig>;
+  [key: string]: unknown;
+}
+
+export interface OpenCodeV2McpConfig {
+  servers?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+/** OpenCode 2.x `opencode.json` / `OPENCODE_CONFIG_CONTENT` 最小配置契约。 */
+export interface OpenCodeV2Config {
+  model?: string | { providerID: string; model: string; variant?: string };
+  providers?: Record<string, OpenCodeV2ProviderConfig>;
+  mcp?: OpenCodeV2McpConfig;
+  instructions?: string[];
+  [key: string]: unknown;
+}
+
 export interface OpenCodeServerHandle {
+  url?: string;
+  password?: string;
   close(): void | Promise<void>;
+}
+
+export interface OpenCodeSpawnedServer extends OpenCodeServerHandle {
+  url: string;
+  password: string;
 }
 
 export interface OpenCodeSessionHandle {
   id: string;
+  agent?: string;
 }
 
 export interface OpenCodeImageInput {
@@ -59,18 +104,30 @@ export interface OpenCodeClientPort {
   prompt(input: OpenCodePromptInput): Promise<void>;
   compactSession?(input: OpenCodeCompactInput): Promise<void>;
   abort(sessionId: string): Promise<boolean | void>;
-  /** 会话内回退:opencode 在 session 记录上打 revert 标记(从 messageID 起隐藏)。 */
+  /** 会话内回退：OpenCode 2.x 通过 `session.revert.stage` 在 `session_v2.revert` 打回退标记。 */
   revertSession(input: { sessionId: string; messageId: string }): Promise<void>;
   /**
-   * opencode server 侧的会话运行状态:'busy' 表示仍有 runner 在跑(或收尾中),
-   * 'idle'/'unknown' 表示可以安全做 rewind 之类的 runner-affecting 操作。
-   * 空闲会话不会出现在 status 表里,查不到即视为 idle。
+   * OpenCode 2.x server 侧会话运行状态：查询 `session.active()`，
+   * 在活跃表里即视为 `busy`，否则视为 `idle`。
    */
   sessionStatus?(input: { sessionId: string }): Promise<'busy' | 'idle'>;
   respondToPermission(input: { sessionId: string; requestId: string; response: OpenCodeNativePermissionResponse }): Promise<boolean | void>;
-  respondToQuestion?(input: { requestId: string; answers: string[][]; directory?: string }): Promise<boolean | void>;
-  subscribe?(input: { cwd: string; onEvent: (event: unknown) => void; onError: (error: unknown) => void; onRetry?: (error: unknown) => void; onDisconnect?: (error: unknown) => void }): Promise<OpenCodeEventSubscription>;
-  /** true = 原生会话已切到该 agent（HTTP 2xx）；false = 失败（已记日志），调用方需自行兜底。 */
+  respondToQuestion?(input: {
+    sessionId?: string;
+    requestId: string;
+    answers: string[][];
+    answerMap?: Record<string, string | number | boolean | ReadonlyArray<string>>;
+    directory?: string;
+  }): Promise<boolean | void>;
+  cancelQuestion?(input: { sessionId?: string; requestId: string }): Promise<void>;
+  subscribe?(input: {
+    cwd: string;
+    onEvent: (event: unknown) => void;
+    onError: (error: unknown) => void;
+    onRetry?: (error: unknown) => void;
+    onDisconnect?: (error: unknown) => void;
+  }): Promise<OpenCodeEventSubscription>;
+  /** true = 原生会话已切到该 agent；false = 失败（已记日志），调用方需自行兜底。 */
   switchAgent?(input: { sessionId: string; agent: string }): Promise<boolean>;
 }
 
@@ -97,13 +154,13 @@ export interface OpenCodeSdkStartInput {
   credentialSource: 'codemux' | 'environment' | 'opencode' | 'none';
   serverCloseTimeoutMs?: number;
   /**
-   * 等待 `opencode serve` 打印 "server listening" 的上限。SDK 默认仅 5000ms，
-   * 而 opencode.exe 体积很大，冷启动/磁盘繁忙时经常超过，必须放宽。
+   * 等待 `opencode serve` 打印 "server listening" 与 "server password" 的上限。
+   * `@opencode/cli` 二进制体积较大（Windows 约 270 MB），冷启动或磁盘繁忙时常超过 5s，放宽至 60s。
    */
   serverStartTimeoutMs?: number;
   /** 外部托管 Runtime 引用。 */
   runtimeRef?: ProviderRuntimeRef;
-  /** daemon 随会话下发的 MCP 服务器(落 server config 的 mcp 段)。 */
+  /** daemon 随会话下发的 MCP 服务器（落 server config 的 `mcp.servers` 段）。 */
   mcpServers?: PiMcpServers;
   modelLimits?: {
     contextWindow?: number;
@@ -128,21 +185,17 @@ export interface OpenCodeSdkPort {
 }
 
 export const DEFAULT_OPENCODE_SERVER_CLOSE_TIMEOUT_MS = 10_000;
-/**
- * `opencode serve` 启动等待上限。SDK 的默认值是 5000ms，但托管 Runtime 的
- * `opencode.exe` 有上百 MB，进程冷启动或机器繁忙时经常超过 5s，导致
- * ensure_session 直接判超时。放宽到 60s，足够覆盖冷启动。
- */
 export const DEFAULT_OPENCODE_SERVER_START_TIMEOUT_MS = 60_000;
 const DEFAULT_OPENCODE_OUTPUT_TOKENS = 65_536;
+
 export interface OpenCodeServerConfigInput {
   provider: string;
   model: string;
   apiKey?: string;
   baseUrl?: string;
   credentialSource: 'codemux' | 'environment' | 'opencode' | 'none';
-  existingConfig?: Config;
-  /** daemon 随会话下发的 MCP 服务器(stdio,覆盖同名用户配置)。 */
+  existingConfig?: OpenCodeV2Config;
+  /** daemon 随会话下发的 MCP 服务器（stdio，覆盖同名用户配置）。 */
   mcpServers?: PiMcpServers;
   modelLimits?: {
     contextWindow?: number;
@@ -154,7 +207,7 @@ export interface OpenCodeServerConfigInput {
   instructionFiles?: string[];
 }
 
-/** CodeMUX MCP spec → opencode `mcp` 段(local stdio server)。 */
+/** CodeMUX MCP spec → OpenCode 2.x `mcp.servers` 段（local stdio server）。 */
 export function toOpenCodeMcpConfig(servers: PiMcpServers): Record<string, unknown> {
   const mcp: Record<string, unknown> = {};
   for (const [name, spec] of Object.entries(servers)) {
@@ -165,13 +218,33 @@ export function toOpenCodeMcpConfig(servers: PiMcpServers): Record<string, unkno
       ...(spec.env && typeof spec.env === 'object' && !Array.isArray(spec.env)
         ? { environment: spec.env }
         : {}),
-      enabled: true,
     };
   }
   return mcp;
 }
 
-export function buildOpenCodeServerConfig(input: OpenCodeServerConfigInput): Config {
+function mergeMcpServers(
+  existingMcp: OpenCodeV2McpConfig | undefined,
+  sessionMcp: Record<string, unknown> | undefined,
+): { mcp?: OpenCodeV2McpConfig } {
+  if (!sessionMcp || Object.keys(sessionMcp).length === 0) {
+    return {};
+  }
+  const existingServers = existingMcp && typeof existingMcp.servers === 'object' && existingMcp.servers !== null
+    ? existingMcp.servers
+    : {};
+  return {
+    mcp: {
+      ...(existingMcp ?? {}),
+      servers: {
+        ...existingServers,
+        ...sessionMcp,
+      },
+    },
+  };
+}
+
+export function buildOpenCodeServerConfig(input: OpenCodeServerConfigInput): OpenCodeV2Config {
   const sessionMcp = input.mcpServers && Object.keys(input.mcpServers).length > 0
     ? toOpenCodeMcpConfig(input.mcpServers)
     : undefined;
@@ -179,52 +252,57 @@ export function buildOpenCodeServerConfig(input: OpenCodeServerConfigInput): Con
   const mergedInstructions = instructionFiles.length > 0
     ? { instructions: [...(input.existingConfig?.instructions ?? []), ...instructionFiles] }
     : {};
+
   if (input.provider === 'opencode') {
-    const { provider: existingProviders, ...rest } = input.existingConfig ?? {};
+    const { providers: existingProviders, ...rest } = input.existingConfig ?? {};
     const opencodeProvider = existingProviders?.opencode;
     return {
       ...rest,
-      ...(opencodeProvider ? { provider: { opencode: opencodeProvider } } : {}),
+      ...(opencodeProvider ? { providers: { opencode: opencodeProvider } } : {}),
       model: `opencode/${input.model}`,
-      ...(sessionMcp ? { mcp: { ...((rest as { mcp?: Record<string, unknown> }).mcp ?? {}), ...sessionMcp } } : {}),
+      ...mergeMcpServers(rest.mcp, sessionMcp),
       ...mergedInstructions,
     };
   }
 
-  const options: NonNullable<NonNullable<Config['provider']>[string]['options']> = {};
   const adapter = resolveOpenCodeAdapter(input);
-  const existingProvider = input.existingConfig?.provider?.[input.provider];
-  const providerConfig: NonNullable<NonNullable<Config['provider']>[string]> = {
+  const existingProvider = input.existingConfig?.providers?.[input.provider];
+  const settings: Record<string, unknown> = {
+    ...(existingProvider?.settings ?? {}),
+  };
+  if (input.credentialSource === 'codemux' && input.apiKey) {
+    settings.apiKey = input.apiKey;
+  }
+  if (input.baseUrl) {
+    settings.baseURL = normalizeOpenCodeBaseUrl(input.baseUrl);
+  }
+  const providerConfig: OpenCodeV2ProviderConfig = {
     ...(existingProvider ?? {}),
     models: {
       ...(existingProvider?.models ?? {}),
       [input.model]: {
-        id: input.model,
         name: input.model,
         ...buildOpenCodeModelLimit(input.modelLimits),
         ...buildOpenCodeModelModalities(input.modelLimits),
       },
     },
-    ...(adapter ? { npm: adapter, name: adapter === '@ai-sdk/openai-compatible' ? 'CodeMUX OpenAI-compatible' : 'CodeMUX Anthropic' } : {}),
+    ...(adapter
+      ? {
+          package: adapter,
+          name: adapter === '@ai-sdk/openai-compatible' ? 'CodeMUX OpenAI-compatible' : 'CodeMUX Anthropic',
+        }
+      : {}),
   };
-  if (input.credentialSource === 'codemux' && input.apiKey) {
-    options.apiKey = input.apiKey;
-  }
-  if (input.baseUrl) {
-    options.baseURL = normalizeOpenCodeBaseUrl(input.baseUrl);
-  }
-  if (Object.keys(options).length > 0) {
-    providerConfig.options = options;
+  if (Object.keys(settings).length > 0) {
+    providerConfig.settings = settings;
   }
   return {
     ...input.existingConfig,
-    provider: {
-      ...input.existingConfig?.provider,
+    providers: {
+      ...input.existingConfig?.providers,
       [input.provider]: providerConfig,
     },
-    ...(sessionMcp
-      ? { mcp: { ...(input.existingConfig?.mcp ?? {}), ...sessionMcp } }
-      : {}),
+    ...mergeMcpServers(input.existingConfig?.mcp, sessionMcp),
     ...mergedInstructions,
   };
 }
@@ -284,6 +362,7 @@ export function buildOpenCodeModelModalities(modelLimits: OpenCodeServerConfigIn
   }
   return { modalities: { input, output: ['text'] } };
 }
+
 function normalizeOpenCodeBaseUrl(baseUrl: string): string {
   let normalized = baseUrl.trim().replace(/\/+$/, '');
   let lowerCase = normalized.toLowerCase();
@@ -296,9 +375,6 @@ function normalizeOpenCodeBaseUrl(baseUrl: string): string {
   }
   normalized = normalized.replace(/\/+$/, '');
 
-  // OpenAI-compatible SDK adapters append `/chat/completions` to baseURL.
-  // Match the Codex compatibility proxy by supplying `/v1` for an unversioned
-  // API root, while preserving gateways that already use paths such as `/v4`.
   if (!hasApiVersionPath(normalized)) {
     normalized = `${normalized}/v1`;
   }
@@ -314,6 +390,162 @@ function hasApiVersionPath(baseUrl: string): boolean {
     return /\/v\d+[a-z0-9-]*$/i.test(baseUrl);
   }
 }
+
+export interface SpawnOpenCodeServerOptions {
+  executablePath: string;
+  cwd: string;
+  hostname?: string;
+  port?: number;
+  config: OpenCodeV2Config;
+  timeout?: number;
+}
+
+/**
+ * 启动 OpenCode 2.x 独立 server 进程并解析监听地址与随机口令。
+ *
+ * OpenCode 2.x `serve` 启动后在 stdout 打印：
+ * - `server listening on http://127.0.0.1:<port>`
+ * - `server password <token>`
+ *
+ * 严禁将 `server password` 或 Basic Auth 头写入任何日志。
+ */
+export async function spawnOpenCodeServer(
+  options: SpawnOpenCodeServerOptions,
+): Promise<OpenCodeSpawnedServer> {
+  const hostname = options.hostname ?? '127.0.0.1';
+  const port = options.port ?? 0;
+  const timeoutMs = options.timeout ?? DEFAULT_OPENCODE_SERVER_START_TIMEOUT_MS;
+  const child: ChildProcess = spawn(
+    options.executablePath,
+    ['serve', '--hostname', hostname, '--port', String(port)],
+    {
+      cwd: options.cwd,
+      env: {
+        ...process.env,
+        OPENCODE_CONFIG_CONTENT: JSON.stringify(options.config),
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    },
+  );
+
+  let stdoutBuffer = '';
+  let stderrBuffer = '';
+
+  const sanitizeForDiagnostic = (text: string): string =>
+    text.replace(/server password \S+/gi, 'server password [REDACTED]');
+
+  const ready = new Promise<{ url: string; password: string }>((resolve, reject) => {
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+
+    const timer = setTimeout(() => {
+      finish(() => {
+        try {
+          child.kill();
+        } catch {
+          // ignore
+        }
+        reject(
+          new Error(
+            `Timeout waiting for OpenCode 2.x server to start after ${timeoutMs}ms`
+            + (stderrBuffer.trim() ? `\nstderr: ${sanitizeForDiagnostic(stderrBuffer.trim()).slice(-500)}` : ''),
+          ),
+        );
+      });
+    }, timeoutMs);
+
+    const tryResolve = () => {
+      const urlMatch = stdoutBuffer.match(/server listening on (https?:\/\/[^\s]+)/i);
+      const pwdMatch = stdoutBuffer.match(/server password (\S+)/i);
+      if (urlMatch && pwdMatch) {
+        finish(() => resolve({ url: urlMatch[1], password: pwdMatch[1] }));
+      }
+    };
+
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      stdoutBuffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      if (stdoutBuffer.length > 32_768) {
+        stdoutBuffer = stdoutBuffer.slice(-16_384);
+      }
+      tryResolve();
+    });
+
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      stderrBuffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      if (stderrBuffer.length > 32_768) {
+        stderrBuffer = stderrBuffer.slice(-16_384);
+      }
+    });
+
+    child.once('error', (error) => {
+      finish(() => reject(error));
+    });
+
+    child.once('exit', (code, signal) => {
+      finish(() => {
+        const detail = sanitizeForDiagnostic(`${stderrBuffer}\n${stdoutBuffer}`).trim().slice(-500);
+        reject(
+          new Error(
+            `OpenCode 2.x server exited before ready (code=${code ?? 'null'}, signal=${signal ?? 'null'})`
+            + (detail ? `: ${detail}` : ''),
+          ),
+        );
+      });
+    });
+  });
+
+  const { url, password } = await ready;
+
+  return {
+    url,
+    password,
+    async close() {
+      if (child.exitCode !== null || child.killed) {
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(forceTimer);
+          resolve();
+        };
+        const forceTimer = setTimeout(() => {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+          finish();
+        }, 3_000);
+        child.once('exit', finish);
+        try {
+          child.kill();
+        } catch {
+          finish();
+        }
+      });
+    },
+  };
+}
+
+export function buildOpenCodeBasicAuthHeader(password: string, username = 'opencode'): Record<string, string> {
+  const token = Buffer.from(`${username}:${password}`, 'utf8').toString('base64');
+  return { authorization: `Basic ${token}` };
+}
+
+/** 可在测试中替换 server 启动实现。 */
+export const openCodeServerLauncher = {
+  spawn: spawnOpenCodeServer,
+};
+
 const pendingServerClosePromises = new WeakMap<OpenCodeServerHandle, Promise<void>>();
 
 export function closeOpenCodeServerWithTimeout(
@@ -355,60 +587,37 @@ export function closeOpenCodeServerWithTimeout(
     });
 }
 
-function readResponse<T>(operation: string, response: { data?: T; error?: unknown }): T {
-  if (response.data !== undefined) {
-    return response.data;
-  }
-  throw new Error(`${operation} failed${response.error ? `: ${formatSdkError(response.error)}` : ''}`);
-}
-
 async function resolveForkBoundaryMessageId(
-  client: { session: { messages: (input: unknown) => Promise<{ data?: unknown[]; error?: unknown }> } },
-  cwd: string,
+  client: OpenCodeV2Client,
   sessionId: string,
   targetMessageId: string,
 ): Promise<string | undefined> {
-  const messages = readResponse<unknown[]>(
-    `OpenCode session messages for "${sessionId}"`,
-    await client.session.messages({
-      path: { id: sessionId },
-      query: { directory: cwd },
-    }),
-  );
-  const targetIndex = messages.findIndex((message) => {
-    if (typeof message !== 'object' || message === null) return false;
-    const info = (message as { info?: unknown }).info;
-    return typeof info === 'object'
-      && info !== null
-      && (info as { id?: unknown }).id === targetMessageId;
+  const response = await client.message.list({
+    sessionID: sessionId,
+    order: 'asc',
   });
+  const messages = Array.isArray(response?.data) ? response.data : [];
+  const targetIndex = messages.findIndex((message) => message?.id === targetMessageId);
   if (targetIndex < 0) {
     throw new Error(`OpenCode Fork target message "${targetMessageId}" was not found`);
   }
-
   const nextMessage = messages[targetIndex + 1];
-  if (typeof nextMessage !== 'object' || nextMessage === null) {
-    return undefined;
-  }
-  const info = (nextMessage as { info?: unknown }).info;
-  const nextMessageId = typeof info === 'object' && info !== null
-    ? (info as { id?: unknown }).id
-    : undefined;
-  return typeof nextMessageId === 'string' && nextMessageId.length > 0
-    ? nextMessageId
+  return typeof nextMessage?.id === 'string' && nextMessage.id.length > 0
+    ? nextMessage.id
     : undefined;
 }
 
-function isNotFoundResponse(response: { error?: unknown; response?: { status?: number } }): boolean {
-  if (response.response?.status === 404) return true;
-  const error = response.error;
+function isNotFoundError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) {
     const message = String(error ?? '').toLowerCase();
     return message.includes('404') || message.includes('not found');
   }
   const record = error as Record<string, unknown>;
-  const message = JSON.stringify(error).toLowerCase();
-  return record.status === 404 || record.statusCode === 404 || message.includes('404') || message.includes('not found');
+  if (record.status === 404 || record.statusCode === 404 || record._tag === 'NotFoundError') {
+    return true;
+  }
+  const message = String(record.message ?? '').toLowerCase();
+  return message.includes('404') || message.includes('not found');
 }
 
 async function deleteWithOfficialOpenCodeSdk(input: { cwd?: string; sessionId: string; runtimeRef: ProviderRuntimeRef }): Promise<void> {
@@ -438,19 +647,6 @@ export async function deleteOpenCodeSessionWithOfficialSdk(input: { cwd?: string
   return deleteWithOfficialOpenCodeSdk(input);
 }
 
-function formatSdkError(error: unknown): string {
-  if (error instanceof Error) {
-    return error.message;
-  }
-  if (typeof error === 'string') {
-    return error;
-  }
-  try {
-    return JSON.stringify(error);
-  } catch {
-    return String(error);
-  }
-}
 function toOpenCodeImage(image: AgentInputImage): OpenCodeImageInput {
   return {
     name: image.name,
@@ -459,9 +655,6 @@ function toOpenCodeImage(image: AgentInputImage): OpenCodeImageInput {
   };
 }
 
-/**
- * 从 runtimeRef 加载 Provider Runtime。
- */
 function loadRuntime(runtimeRef?: ProviderRuntimeRef): RuntimeLoadResult {
   if (!runtimeRef) {
     throw new Error('OpenCode Runtime is required before starting a session');
@@ -474,7 +667,19 @@ function loadRuntime(runtimeRef?: ProviderRuntimeRef): RuntimeLoadResult {
 }
 
 export const officialOpenCodeSdkPort: OpenCodeSdkPort = {
-  async start({ cwd, provider, model, apiKey, baseUrl, credentialSource, serverCloseTimeoutMs = DEFAULT_OPENCODE_SERVER_CLOSE_TIMEOUT_MS, serverStartTimeoutMs = DEFAULT_OPENCODE_SERVER_START_TIMEOUT_MS, runtimeRef, mcpServers, modelLimits, additionalDirectories }) {
+  async start({
+    cwd,
+    provider,
+    model,
+    apiKey,
+    baseUrl,
+    credentialSource,
+    serverStartTimeoutMs = DEFAULT_OPENCODE_SERVER_START_TIMEOUT_MS,
+    runtimeRef,
+    mcpServers,
+    modelLimits,
+    additionalDirectories,
+  }) {
     const perfStartedAt = Date.now();
     const runtimeLoaded = loadRuntime(runtimeRef);
     const executable = prepareOpenCodeExecutable({ runtimePath: runtimeLoaded.ref.runtimePath });
@@ -483,18 +688,11 @@ export const officialOpenCodeSdkPort: OpenCodeSdkPort = {
       `[runtime] provider=opencode cli=${cliPath} runtime=${runtimeLoaded.ref.runtimePath} version=${runtimeLoaded.ref.runtimeVersion} node=${process.execPath}\n`,
     );
 
-    // 仅从 CodeMUX 托管 Runtime 动态加载 OpenCode SDK。
-    const { createOpencodeServer } = await loadOpenCodeServerSdk(runtimeLoaded);
-    const { createOpencodeClient } = await loadOpenCodeClientSdk(runtimeLoaded);
-    process.stderr.write(`[opencode-task] [perf] opencode sdk modules loaded elapsed_ms=${Date.now() - perfStartedAt}\n`);
+    const { OpenCode } = await loadOpenCodeClientSdk(runtimeLoaded);
+    process.stderr.write(`[opencode-task] [perf] opencode 2.x client loaded elapsed_ms=${Date.now() - perfStartedAt}\n`);
 
     const existingConfig = await readNativeOpenCodeConfig();
-    // OpenCode 只接受 instructions 文件路径，所以把附加目录清单写成临时文件，
-    // 由 Config.instructions 加载；不设置 directory / 项目根，避免附加目录
-    // 变成 OpenCode 的项目配置来源（ADR 0020）。
-    const instructionsFile = await writeAdditionalDirectoriesInstructionFile(
-      additionalDirectories,
-    );
+    const instructionsFile = await writeAdditionalDirectoriesInstructionFile(additionalDirectories);
     const serverConfig = buildOpenCodeServerConfig({
       provider,
       model,
@@ -506,10 +704,13 @@ export const officialOpenCodeSdkPort: OpenCodeSdkPort = {
       modelLimits,
       ...(instructionsFile ? { instructionFiles: [instructionsFile.filePath] } : {}),
     });
+
     const serverBootStartedAt = Date.now();
-    let server: Awaited<ReturnType<typeof createOpencodeServer>>;
+    let server: OpenCodeSpawnedServer;
     try {
-      server = await createOpencodeServer({
+      server = await openCodeServerLauncher.spawn({
+        executablePath: executable.executablePath,
+        cwd,
         hostname: '127.0.0.1',
         port: 0,
         config: serverConfig,
@@ -519,8 +720,8 @@ export const officialOpenCodeSdkPort: OpenCodeSdkPort = {
       await instructionsFile?.cleanup().catch(() => {});
       throw error;
     }
+
     if (instructionsFile) {
-      // 临时说明文件跟随 server 生命周期：close 时一并删除。
       const originalClose = server.close.bind(server);
       server.close = async () => {
         try {
@@ -530,273 +731,180 @@ export const officialOpenCodeSdkPort: OpenCodeSdkPort = {
         }
       };
     }
-    process.stderr.write(`[opencode-task] [perf] opencode serve booted elapsed_ms=${Date.now() - serverBootStartedAt}\n`);
+    process.stderr.write(`[opencode-task] [perf] opencode 2.x serve booted elapsed_ms=${Date.now() - serverBootStartedAt}\n`);
+
     try {
-      const client = createOpencodeClient({
+      const client = OpenCode.make({
         baseUrl: server.url,
-        directory: cwd,
+        headers: buildOpenCodeBasicAuthHeader(server.password),
       });
-      const serverBaseUrl = server.url;
+      const lastModelBySession = new Map<string, string>();
+
       return {
         server,
         client: {
           async createSession({ cwd: sessionCwd }) {
-            return readResponse(
-              'OpenCode session creation',
-              await client.session.create({ query: { directory: sessionCwd } }),
-            );
-          },
-          async restoreSession({ cwd: sessionCwd, sessionId }) {
-            return readResponse(
-              `OpenCode session restoration for "${sessionId}"`,
-              await client.session.get({ path: { id: sessionId }, query: { directory: sessionCwd } }),
-            );
-          },
-          async forkSession({ cwd: sessionCwd, sessionId, messageId }) {
-            const boundaryMessageId = messageId
-              ? await resolveForkBoundaryMessageId(client, sessionCwd, sessionId, messageId)
-              : undefined;
-            return readResponse(
-              `OpenCode session fork for "${sessionId}"`,
-              await client.session.fork({
-                path: { id: sessionId },
-                query: { directory: sessionCwd },
-                ...(boundaryMessageId ? { body: { messageID: boundaryMessageId } } : {}),
-              }),
-            );
-          },
-          async deleteSession({ cwd: sessionCwd, sessionId }) {
-            const response = await client.session.delete({
-              path: { id: sessionId },
-              ...(sessionCwd ? { query: { directory: sessionCwd } } : {}),
+            const created = await client.session.create({
+              location: { directory: sessionCwd },
+              model: { providerID: provider, id: model },
             });
-            if (response.data === true || isNotFoundResponse(response)) return;
-            throw new Error(`OpenCode session deletion failed${response.error ? `: ${formatSdkError(response.error)}` : ''}`);
+            lastModelBySession.set(created.id, `${provider}/${model}`);
+            return created;
           },
-          async switchAgent({ sessionId, agent }: { sessionId: string; agent: string }) {
-            const switchAgentStartedAt = Date.now();
+          async restoreSession({ sessionId }) {
+            return await client.session.get({ sessionID: sessionId });
+          },
+          async forkSession({ sessionId, messageId }) {
+            const before = messageId
+              ? await resolveForkBoundaryMessageId(client, sessionId, messageId)
+              : undefined;
+            return await client.session.fork({
+              sessionID: sessionId,
+              ...(before ? { before } : {}),
+            });
+          },
+          async deleteSession({ sessionId }) {
+            try {
+              await client.session.remove({ sessionID: sessionId });
+            } catch (error) {
+              if (isNotFoundError(error)) return;
+              throw error;
+            }
+          },
+          async switchAgent({ sessionId, agent }) {
+            const startedAt = Date.now();
             process.stderr.write(`[opencode-task] switchAgent CALL sessionId=${sessionId} agent=${agent}\n`);
             try {
-              const res = await fetch(`${serverBaseUrl.replace(/\/+$/, '')}/api/session/${encodeURIComponent(sessionId)}/agent`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ agent }),
-                signal: AbortSignal.timeout(10_000),
-              });
-              if (!res.ok) {
-                const text = await res.text().catch(() => `HTTP ${res.status}`);
-                process.stderr.write(`[opencode-task] switchAgent FAILED sessionId=${sessionId} agent=${agent} status=${res.status} body=${text.slice(0, 500)}\n`);
-                return false;
-              }
-              process.stderr.write(`[opencode-task] switchAgent OK sessionId=${sessionId} agent=${agent} elapsed_ms=${Date.now() - switchAgentStartedAt}\n`);
+              await client.session.switchAgent({ sessionID: sessionId, agent });
+              process.stderr.write(`[opencode-task] switchAgent OK sessionId=${sessionId} agent=${agent} elapsed_ms=${Date.now() - startedAt}\n`);
               return true;
             } catch (err) {
               process.stderr.write(`[opencode-task] switchAgent ERROR sessionId=${sessionId} agent=${agent} error=${err instanceof Error ? err.message : String(err)}\n`);
               return false;
             }
           },
-          async prompt({ sessionId, prompt, inputPayload, images, provider, model, agent }) {
-            const parts = [
-              { type: 'text' as const, text: inputPayload?.text ?? prompt },
-              ...images.map((image) => ({
-                type: 'file' as const,
-                mime: image.mediaType,
-                filename: image.name,
-                url: image.dataUrl,
-              })),
-            ];
-            const promptStartedAt = Date.now();
-            process.stderr.write(`[opencode-task] SDK promptAsync CALL sessionId=${sessionId} model=${provider}/${model} agent=${agent ?? 'default'} prompt_len=${(inputPayload?.text ?? prompt).length} parts=${parts.length}\n`);
-            try {
-              const sdkResponse = await client.session.promptAsync({
-                path: { id: sessionId },
-                query: { directory: cwd },
-                body: {
-                  model: { providerID: provider, modelID: model },
-                  ...(agent ? { agent } : {}),
-                  parts,
-                },
+          async prompt({ sessionId, prompt, inputPayload, images, provider: targetProvider, model: targetModel, agent }) {
+            const text = inputPayload?.text ?? prompt;
+            const modelKey = `${targetProvider}/${targetModel}`;
+            if (lastModelBySession.get(sessionId) !== modelKey) {
+              await client.session.switchModel({
+                sessionID: sessionId,
+                model: { providerID: targetProvider, id: targetModel },
               });
-              if (DEBUG_OPENCODE_EVENTS) {
-                process.stderr.write(`[opencode-debug] promptAsync response status=${'status' in sdkResponse ? sdkResponse.status : 'unknown'} hasError=${'error' in sdkResponse && sdkResponse.error !== undefined} raw=${JSON.stringify(sdkResponse).slice(0, 1000)}\n`);
-              }
-              if ('error' in sdkResponse && sdkResponse.error !== undefined) {
-                readResponse('OpenCode promptAsync', sdkResponse);
-              }
-            } catch (err) {
-              const errMsg = err instanceof TypeError ? err.message : String(err);
-              const errStack = err instanceof Error ? err.stack : '';
-              process.stderr.write(`[opencode-task] SDK promptAsync THREW sessionId=${sessionId} error=${errMsg}\n`);
-              process.stderr.write(`[opencode-task] SDK promptAsync STACK: ${errStack}\n`);
-              if (err instanceof TypeError) {
-                try {
-                  const pingUrl = serverBaseUrl ? serverBaseUrl.replace(/\/+$/, '') + '/config' : 'http://127.0.0.1:1';
-                  const ping = await fetch(pingUrl, { signal: AbortSignal.timeout(2000) });
-                  process.stderr.write(`[opencode-task] Server ALIVE (base=${serverBaseUrl} status=${ping.status})\n`);
-                } catch (pingErr) {
-                  process.stderr.write(`[opencode-task] Server DEAD (base=${serverBaseUrl}): ${pingErr instanceof Error ? pingErr.message : String(pingErr)}\n`);
-                }
-              }
-              throw new Error(`[opencode-task] SDK promptAsync failed: ${errMsg}${errStack ? `\n${errStack}` : ''}`);
+              lastModelBySession.set(sessionId, modelKey);
             }
-            process.stderr.write(`[opencode-task] SDK promptAsync ACCEPTED sessionId=${sessionId} elapsed_ms=${Date.now() - promptStartedAt}\n`);
+            if (agent) {
+              await client.session.switchAgent({ sessionID: sessionId, agent }).catch(() => {});
+            }
+            const files = images.map((image) => ({
+              uri: image.dataUrl,
+              source: { type: 'inline' as const },
+              ...(image.name ? { name: image.name } : {}),
+            }));
+            const promptStartedAt = Date.now();
+            process.stderr.write(`[opencode-task] SDK 2.x prompt CALL sessionId=${sessionId} model=${modelKey} agent=${agent ?? 'default'} prompt_len=${text.length} files=${files.length}\n`);
+            await client.session.prompt({
+              sessionID: sessionId,
+              text,
+              ...(files.length > 0 ? { files } : {}),
+            });
+            process.stderr.write(`[opencode-task] SDK 2.x prompt ACCEPTED sessionId=${sessionId} elapsed_ms=${Date.now() - promptStartedAt}\n`);
           },
-          async compactSession({ cwd: sessionCwd, sessionId, provider: providerId, model: modelId }) {
-            const sessionApi = client.session as unknown as {
-              compact?: (input: unknown) => Promise<{ data?: unknown; error?: unknown }>;
-              summarize?: (input: unknown) => Promise<{ data?: unknown; error?: unknown }>;
-            };
-            const input = {
-              path: { id: sessionId },
-              query: { directory: sessionCwd },
-            };
-            const response = typeof sessionApi.compact === 'function'
-              ? await sessionApi.compact({ ...input, body: {} })
-              : typeof sessionApi.summarize === 'function'
-                ? await sessionApi.summarize({
-                  ...input,
-                  body: { providerID: providerId, modelID: modelId, auto: false },
-                })
-                : undefined;
-
-            if (!response) {
-              throw new Error('OpenCode SDK does not expose a native session compaction endpoint');
-            }
-            if (response.error !== undefined) {
-              throw new Error(`OpenCode session compaction failed: ${formatSdkError(response.error)}`);
-            }
-            process.stderr.write(
-              `[opencode-task] native session compaction admitted sessionId=${sessionId} endpoint=${typeof sessionApi.compact === 'function' ? 'compact' : 'summarize'}\n`,
-            );
+          async compactSession({ sessionId }) {
+            await client.session.compact({ sessionID: sessionId });
+            process.stderr.write(`[opencode-task] native 2.x session compaction admitted sessionId=${sessionId}\n`);
           },
-          async subscribe({ cwd: sessionCwd, onEvent, onError, onRetry, onDisconnect }) {
+          async subscribe({ onEvent, onError, onDisconnect }) {
             let closed = false;
-            let nextEventId: string | undefined;
-            const reportRetry = (error: unknown) => {
-              if (DEBUG_OPENCODE_EVENTS) {
-                process.stderr.write(`[opencode-debug] SSE onSseError fired error=${error instanceof Error ? error.message : String(error).slice(0, 500)}\n`);
-              }
-              if (!closed) onRetry?.(error);
-            };
+            const abortController = new AbortController();
+            const stream = client.event.subscribe({
+              signal: abortController.signal,
+            });
             const reportDisconnect = (error: unknown) => {
-              if (DEBUG_OPENCODE_EVENTS) {
-                process.stderr.write(`[opencode-debug] SSE disconnect fired error=${error instanceof Error ? error.message : String(error).slice(0, 500)}\n`);
-              }
               if (!closed) (onDisconnect ?? onError)(error);
             };
-            const result = await client.event.subscribe({
-              query: { directory: sessionCwd },
-              onSseError: reportRetry,
-              onSseEvent: (event: { id?: string }) => {
-                nextEventId = event.id;
-                if (DEBUG_OPENCODE_EVENTS) {
-                  const eventType = (event as Record<string, unknown>)?.type;
-                  if (typeof eventType === 'string') {
-                    process.stderr.write(`[opencode-debug] SSE onSseEvent id=${event.id ?? '(none)'} type=${eventType}\n`);
-                  }
-                }
-              },
-            });
             void (async () => {
               try {
-                for await (const event of result.stream) {
-                  if (!closed) {
-                    const eventId = nextEventId;
-                    nextEventId = undefined;
-                    const eventType = typeof event === 'object' && event !== null
-                      ? (event as Record<string, unknown>).type
-                      : undefined;
-                    if (DEBUG_OPENCODE_EVENTS && eventType !== 'server.heartbeat') {
-                      const eventStr = typeof event === 'string' ? event : (() => { try { return JSON.stringify(event).slice(0, 2000) } catch { return String(event) } })();
-                      process.stderr.write(`[opencode-debug] RAW SSE event type=${typeof event === 'object' && event !== null ? eventType ?? '(no type)' : typeof event} preview=${eventStr}\n`);
+                for await (const event of stream) {
+                  if (closed) break;
+                  if (DEBUG_OPENCODE_EVENTS && typeof event === 'object' && event !== null) {
+                    const eventType = (event as Record<string, unknown>).type;
+                    if (eventType !== 'server.heartbeat') {
+                      const preview = (() => {
+                        try { return JSON.stringify(event).slice(0, 2000); } catch { return String(event); }
+                      })();
+                      process.stderr.write(`[opencode-debug] RAW 2.x SSE event type=${String(eventType ?? '(none)')} preview=${preview}\n`);
                     }
-                    if (eventType !== 'server.heartbeat' && typeof event === 'object' && event !== null) {
-                      const record = event as Record<string, unknown>;
-                      if (DEBUG_OPENCODE_EVENTS && (record.type === 'session.error' || record.type === 'server.error' || record.type === 'server.retry' || record.type === 'server.disconnected' || record.type === 'disconnect' || record.type === 'connection.error')) {
-                        process.stderr.write(`[opencode-debug] RAW SSE ERROR EVENT full=${JSON.stringify(event)}\n`);
-                      }
-                      if (DEBUG_OPENCODE_EVENTS && typeof record.properties === 'object' && record.properties !== null) {
-                        const props = record.properties as Record<string, unknown>;
-                        if (props.error) {
-                          process.stderr.write(`[opencode-debug] SSE event has error property type=${record.type} error=${typeof props.error === 'object' ? JSON.stringify(props.error).slice(0, 1000) : String(props.error).slice(0, 1000)}\n`);
-                        }
-                      }
-                    }
-                    onEvent(eventId && typeof event === 'object' && event !== null ? { ...event, eventId } : event);
                   }
-                }
-                if (DEBUG_OPENCODE_EVENTS) {
-                  process.stderr.write(`[opencode-debug] SSE stream ended normally\n`);
+                  onEvent(event);
                 }
                 reportDisconnect(new Error('OpenCode SSE stream ended'));
               } catch (error) {
-                if (DEBUG_OPENCODE_EVENTS) {
-                  process.stderr.write(`[opencode-debug] SSE stream threw error=${error instanceof Error ? error.message : String(error)} stack=${error instanceof Error ? error.stack?.slice(0, 500) : 'n/a'}\n`);
+                if (!closed && !abortController.signal.aborted) {
+                  reportDisconnect(error);
                 }
-                reportDisconnect(error);
               }
             })();
             return {
               async close() {
                 closed = true;
-                await result.stream.return(undefined);
+                abortController.abort();
               },
             };
           },
           async abort(sessionId) {
-            return readResponse(
-              'OpenCode session interrupt',
-              await client.session.abort({ path: { id: sessionId }, query: { directory: cwd } }),
-            );
+            await client.session.interrupt({ sessionID: sessionId });
+            return true;
           },
           async revertSession({ sessionId, messageId }) {
-            return readResponse(
-              'OpenCode session revert',
-              await client.session.revert({
-                path: { id: sessionId },
-                query: { directory: cwd },
-                body: { messageID: messageId },
-              }),
-            );
+            await client.session.revert.stage({
+              sessionID: sessionId,
+              messageID: messageId,
+              files: false,
+            });
           },
           async sessionStatus({ sessionId }) {
             try {
-              const response = await client.session.status({ query: { directory: cwd } });
-              const statuses = (response.data ?? {}) as Record<string, { type?: unknown }>;
-              const entry = statuses[sessionId];
-              const statusType =
-                entry && typeof entry === 'object' ? String((entry as { type?: unknown }).type ?? '') : '';
-              return statusType === 'busy' || statusType === 'retry' ? 'busy' : 'idle';
+              const active = await client.session.active();
+              return active && Object.prototype.hasOwnProperty.call(active, sessionId) ? 'busy' : 'idle';
             } catch {
-              // 状态查询失败不作为 busy 证据(可能 server 正在重启);让调用方
-              // 的后续操作自己面对真实错误。
               return 'idle';
             }
           },
           async respondToPermission({ sessionId, requestId, response }) {
-            return readResponse(
-              'OpenCode permission response',
-              await client.postSessionIdPermissionsPermissionId({
-                path: { id: sessionId, permissionID: requestId },
-                query: { directory: cwd },
-                body: { response },
-              }),
-            );
-          },
-          async respondToQuestion({ requestId, answers, directory }) {
-            const normalized = Array.isArray(answers)
-              ? answers.map((a) => (Array.isArray(a) ? a : [String(a)]))
-              : [];
-            const params = new URLSearchParams({ directory: directory ?? cwd });
-            const url = `${serverBaseUrl.replace(/\/+$/, '')}/question/${encodeURIComponent(requestId)}/reply?${params}`;
-            const res = await fetch(url, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ answers: normalized }),
+            await client.permission.reply({
+              sessionID: sessionId,
+              requestID: requestId,
+              decision: response,
             });
-            if (!res.ok) {
-              throw new Error(`OpenCode question reply failed: ${res.status} ${res.statusText}`);
+            return true;
+          },
+          async respondToQuestion({ sessionId, requestId, answers, answerMap }) {
+            if (!sessionId) {
+              throw new Error('OpenCode 2.x form reply requires sessionId');
             }
+            const answer: Record<string, string | number | boolean | ReadonlyArray<string>> =
+              answerMap ?? Object.fromEntries(
+                (Array.isArray(answers) ? answers : []).map((entry, idx) => [
+                  String(idx),
+                  Array.isArray(entry) ? (entry.length === 1 ? entry[0] : entry) : String(entry),
+                ]),
+              );
+            await client.session.form.reply({
+              sessionID: sessionId,
+              formID: requestId,
+              answer,
+            });
+            return true;
+          },
+          async cancelQuestion({ sessionId, requestId }) {
+            if (!sessionId) {
+              throw new Error('OpenCode 2.x form cancel requires sessionId');
+            }
+            await client.session.form.cancel({
+              sessionID: sessionId,
+              formID: requestId,
+            });
           },
         },
       };
@@ -808,12 +916,12 @@ export const officialOpenCodeSdkPort: OpenCodeSdkPort = {
   },
 };
 
-async function readNativeOpenCodeConfig(): Promise<Config | undefined> {
+async function readNativeOpenCodeConfig(): Promise<OpenCodeV2Config | undefined> {
   const configPath = path.join(process.env.USERPROFILE ?? process.env.HOME ?? '', '.config', 'opencode', 'opencode.json');
   if (!configPath || configPath.startsWith('.config')) return undefined;
   try {
     const fs = await import('node:fs/promises');
-    return JSON.parse(await fs.readFile(configPath, 'utf8')) as Config;
+    return JSON.parse(await fs.readFile(configPath, 'utf8')) as OpenCodeV2Config;
   } catch {
     return undefined;
   }

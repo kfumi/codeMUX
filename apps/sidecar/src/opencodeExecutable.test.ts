@@ -38,16 +38,16 @@ describe('OpenCode executable resolution', () => {
     })).toThrow(/托管 OpenCode Runtime/);
   });
 
-  it('prepends the managed runtime executable directory to PATH for the official SDK spawn', () => {
+  it('prepends the managed runtime executable directory to PATH for the official CLI spawn', () => {
     process.env.PATH = '/usr/bin';
     const result = prepareOpenCodeExecutable({
       platform: 'linux',
-      runtimePath: '/opt/codemux/runtimes/opencode/1.18.3',
-      fileExists: (candidate) => candidate === '/opt/codemux/runtimes/opencode/1.18.3/node_modules/opencode-ai/bin/opencode',
+      runtimePath: '/opt/codemux/runtimes/opencode/2.6.6',
+      fileExists: (candidate) => candidate === '/opt/codemux/runtimes/opencode/2.6.6/node_modules/@opencode/cli/bin/opencode',
     });
 
     expect(result.source).toBe('runtime');
-    expect(process.env.PATH?.split(path.delimiter)[0]).toBe('/opt/codemux/runtimes/opencode/1.18.3/node_modules/opencode-ai/bin');
+    expect(process.env.PATH?.split(path.delimiter)[0]).toBe('/opt/codemux/runtimes/opencode/2.6.6/node_modules/@opencode/cli/bin');
   });
 });
 

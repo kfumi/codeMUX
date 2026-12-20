@@ -902,4 +902,88 @@ describe('OpenCode event normalization', () => {
     expect(toCodeMuxEvent(idle, context({ turnId: 1 }))).toHaveLength(1);
     expect(toCodeMuxEvent(idle, context({ turnId: 2 }))).toHaveLength(1);
   });
+
+  describe('OpenCode 2.x typed event protocol', () => {
+    it('projects reasoning and text streams independently even when both use ordinal 0', () => {
+      const streamingParts = new Map();
+      const ctx = context({ streamingParts });
+      const sid = 'ses_v2_1';
+      const mid = 'msg_v2_1';
+
+      expect(toCodeMuxEvent({ id: 'e1', type: 'session.reasoning.started', data: { sessionID: sid, assistantMessageID: mid, ordinal: 0 } }, ctx)).toEqual([]);
+      const rDelta = toCodeMuxEvent({ id: 'e2', type: 'session.reasoning.delta', data: { sessionID: sid, assistantMessageID: mid, ordinal: 0, delta: 'Let me think.' } }, ctx);
+      expect(rDelta).toHaveLength(2);
+      expect(rDelta[0]).toMatchObject({ type: 'content_started', event: { type: 'content_block_start', index: 0, content_block: { type: 'thinking' } } });
+      expect(rDelta[1]).toMatchObject({ type: 'reasoning_delta', event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'Let me think.' } } });
+
+      expect(toCodeMuxEvent({ id: 'e3', type: 'session.text.started', data: { sessionID: sid, assistantMessageID: mid, ordinal: 0 } }, ctx)).toEqual([]);
+      const tDelta = toCodeMuxEvent({ id: 'e4', type: 'session.text.delta', data: { sessionID: sid, assistantMessageID: mid, ordinal: 0, delta: 'Hello from 2.0!' } }, ctx);
+      expect(tDelta).toHaveLength(2);
+      expect(tDelta[0]).toMatchObject({ type: 'content_started', event: { type: 'content_block_start', index: 1, content_block: { type: 'text' } } });
+      expect(tDelta[1]).toMatchObject({ type: 'text_delta', event: { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'Hello from 2.0!' } } });
+
+      const rEnd = toCodeMuxEvent({ id: 'e5', type: 'session.reasoning.ended', data: { sessionID: sid, assistantMessageID: mid, ordinal: 0, text: 'Let me think.' } }, ctx);
+      expect(rEnd[1]).toMatchObject({ type: 'assistant_message', content: [{ type: 'thinking', thinking: 'Let me think.' }] });
+
+      const tEnd = toCodeMuxEvent({ id: 'e6', type: 'session.text.ended', data: { sessionID: sid, assistantMessageID: mid, ordinal: 0, text: 'Hello from 2.0!' } }, ctx);
+      expect(tEnd[1]).toMatchObject({ type: 'assistant_message', content: [{ type: 'text', text: 'Hello from 2.0!' }] });
+    });
+
+    it('resolves tool name from session.tool.input.started when session.tool.called arrives and formats tool success', () => {
+      const toolNamesById = new Map<string, string>();
+      const ctx = context({ toolNamesById, streamingParts: new Map() });
+      const sid = 'ses_v2_1';
+      const mid = 'msg_v2_1';
+
+      expect(toCodeMuxEvent({ id: 'e1', type: 'session.tool.input.started', data: { sessionID: sid, assistantMessageID: mid, id: 'call-1', name: 'bash' } }, ctx)).toEqual([]);
+      const started = toCodeMuxEvent({ id: 'e2', type: 'session.tool.called', data: { sessionID: sid, assistantMessageID: mid, id: 'call-1', input: { command: 'ls' }, executed: false } }, ctx);
+      expect(started).toHaveLength(1);
+      expect(started[0]).toMatchObject({ type: 'tool_started', tool_use_id: 'call-1', name: 'bash', input: { command: 'ls' } });
+
+      const finished = toCodeMuxEvent({
+        id: 'e3',
+        type: 'session.tool.success',
+        data: { sessionID: sid, assistantMessageID: mid, id: 'call-1', content: [{ type: 'text', text: 'file.txt' }], executed: true },
+      }, ctx);
+      expect(finished).toHaveLength(1);
+      expect(finished[0]).toMatchObject({ type: 'tool_finished', tool_use_id: 'call-1', content: 'file.txt', is_error: false });
+    });
+
+    it('maps session.execution.succeeded/failed and silently ignores benign 2.x events', () => {
+      const sid = 'ses_v2_1';
+      expect(toCodeMuxEvent({ id: 'e1', type: 'session.step.started', data: { sessionID: sid } }, context())).toEqual([]);
+      expect(toCodeMuxEvent({ id: 'e2', type: 'provider.updated', data: {} }, context())).toEqual([]);
+
+      const ok = toCodeMuxEvent({ id: 'e3', type: 'session.execution.succeeded', data: { sessionID: sid } }, context());
+      expect(ok).toHaveLength(1);
+      expect(ok[0]).toMatchObject({ type: 'turn_finished', outcome: 'completed' });
+
+      const fail = toCodeMuxEvent({ id: 'e4', type: 'session.execution.failed', data: { sessionID: sid, error: { message: 'boom' } } }, context());
+      expect(fail).toHaveLength(2);
+      expect(fail[0]).toMatchObject({ type: 'error', error: 'boom' });
+      expect(fail[1]).toMatchObject({ type: 'turn_finished', outcome: 'failed', reason: 'boom' });
+    });
+
+    it('projects 2.x permission.asked with data.action and resources', () => {
+      const events = toCodeMuxEvent({
+        id: 'e1',
+        type: 'permission.asked',
+        data: {
+          id: 'perm-1',
+          sessionID: 'ses_v2_1',
+          action: 'bash.execute',
+          resources: ['rm -rf /tmp/x'],
+          message: 'Run shell command',
+        },
+      }, context());
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        type: 'permission_requested',
+        request_id: 'perm-1',
+        permission_type: 'bash.execute',
+        description: 'Run shell command',
+        metadata: { resources: ['rm -rf /tmp/x'] },
+      });
+    });
+  });
 });

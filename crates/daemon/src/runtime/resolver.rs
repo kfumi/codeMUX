@@ -93,10 +93,18 @@ impl RuntimeResolver {
         if !dir.join("package.json").exists() {
             return false;
         }
-        // 校验关键二进制存在（spec L17/L63：检查关键二进制以提前发现不完整安装）。
-        // npm 在 Windows 上可能只生成 opencode.exe，.cmd 是可选的命令行 shim，
-        // 两者不应同时作为 Runtime 完整性的硬性前置条件。
-        if provider == Provider::OpenCode && cfg!(target_os = "windows") {
+        // OpenCode 2.x 要求主版本 >= 2 且同时具备 `@opencode/client`、`@opencode/cli` 与可执行文件。
+        if provider == Provider::OpenCode {
+            if super::types::opencode_is_legacy_v1(&version) {
+                return false;
+            }
+            if !dir
+                .join("node_modules/@opencode/client/package.json")
+                .exists()
+                || !dir.join("node_modules/@opencode/cli/package.json").exists()
+            {
+                return false;
+            }
             let has_open_code_binary = self
                 .local_key_binaries(provider)
                 .iter()
@@ -135,16 +143,7 @@ impl RuntimeResolver {
                 )]
             }
             Provider::Codex => Vec::new(),
-            Provider::OpenCode => {
-                if cfg!(target_os = "windows") {
-                    vec![
-                        "node_modules/opencode-ai/bin/opencode.exe".to_string(),
-                        "node_modules/opencode-ai/bin/opencode.cmd".to_string(),
-                    ]
-                } else {
-                    vec!["node_modules/opencode-ai/bin/opencode".to_string()]
-                }
-            }
+            Provider::OpenCode => super::npm::opencode_candidate_binaries(),
             Provider::Pi => {
                 vec!["node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js".to_string()]
             }
@@ -171,6 +170,16 @@ mod tests {
         create_runtime_pack(root, provider, version);
         let dir = root.join(provider.as_str()).join(version);
         let resolver = RuntimeResolver::new(root.to_path_buf());
+        if provider == Provider::OpenCode {
+            for pkg in [
+                "node_modules/@opencode/client/package.json",
+                "node_modules/@opencode/cli/package.json",
+            ] {
+                let pkg_path = dir.join(pkg);
+                std::fs::create_dir_all(pkg_path.parent().unwrap()).unwrap();
+                std::fs::write(pkg_path, b"{}").unwrap();
+            }
+        }
         for binary_rel in resolver.local_key_binaries(provider) {
             let binary_path = dir.join(&binary_rel);
             if let Some(parent) = binary_path.parent() {
@@ -267,7 +276,7 @@ mod tests {
     #[test]
     fn check_integrity_returns_false_when_opencode_binary_missing() {
         let tmp = TempDir::new().unwrap();
-        create_runtime_pack(tmp.path(), Provider::OpenCode, "1.18.3");
+        create_runtime_pack(tmp.path(), Provider::OpenCode, "2.6.6");
         let resolver = RuntimeResolver::new(tmp.path().to_path_buf());
         assert!(!resolver.check_integrity(Provider::OpenCode));
     }
@@ -275,9 +284,17 @@ mod tests {
     #[test]
     fn check_integrity_returns_true_for_opencode_with_binaries() {
         let tmp = TempDir::new().unwrap();
-        create_full_runtime_pack(tmp.path(), Provider::OpenCode, "1.18.3");
+        create_full_runtime_pack(tmp.path(), Provider::OpenCode, "2.6.6");
         let resolver = RuntimeResolver::new(tmp.path().to_path_buf());
         assert!(resolver.check_integrity(Provider::OpenCode));
+    }
+
+    #[test]
+    fn check_integrity_rejects_legacy_opencode_v1() {
+        let tmp = TempDir::new().unwrap();
+        create_full_runtime_pack(tmp.path(), Provider::OpenCode, "1.19.6");
+        let resolver = RuntimeResolver::new(tmp.path().to_path_buf());
+        assert!(!resolver.check_integrity(Provider::OpenCode));
     }
 
     /// pi 是纯 Node 包：完整性凭证就是 bun bundle 的 `dist/bundle/cli.js`。包名或入口
@@ -321,12 +338,20 @@ mod tests {
     #[test]
     fn check_integrity_accepts_opencode_exe_without_cmd_shim() {
         let tmp = TempDir::new().unwrap();
-        create_runtime_pack(tmp.path(), Provider::OpenCode, "1.18.14");
+        create_runtime_pack(tmp.path(), Provider::OpenCode, "2.6.6");
+        for pkg in [
+            "node_modules/@opencode/client/package.json",
+            "node_modules/@opencode/cli/package.json",
+        ] {
+            let pkg_path = tmp.path().join("opencode").join("2.6.6").join(pkg);
+            std::fs::create_dir_all(pkg_path.parent().unwrap()).unwrap();
+            std::fs::write(pkg_path, b"{}").unwrap();
+        }
         let binary = tmp
             .path()
             .join("opencode")
-            .join("1.18.14")
-            .join("node_modules/opencode-ai/bin/opencode.exe");
+            .join("2.6.6")
+            .join("node_modules/@opencode/cli/bin/opencode.exe");
         std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
         std::fs::write(binary, b"fake-binary").unwrap();
 

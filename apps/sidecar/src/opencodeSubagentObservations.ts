@@ -99,6 +99,7 @@ export function observeOpenCodeTaskToolPart(part: Record<string, unknown>): Open
  */
 export type OpenCodeChildProjectionState = {
   streamingParts: Map<string, StreamingPartState>;
+  toolNamesById: Map<string, string>;
   nextSection: { kind: NextSectionKind };
   idleStreamKind: { kind: 'thinking' | 'text' };
   /** Child user-message ids; their text parts must not render as child speech. */
@@ -114,6 +115,7 @@ export type OpenCodeChildProjectionState = {
 export function createOpenCodeChildProjectionState(): OpenCodeChildProjectionState {
   return {
     streamingParts: new Map(),
+    toolNamesById: new Map(),
     nextSection: { kind: 'idle' },
     idleStreamKind: { kind: 'thinking' },
     userMessageIds: new Set(),
@@ -148,6 +150,7 @@ export function projectOpenCodeChildEvent(
     sequence: 0,
     eventIdFactory: io.eventIdFactory,
     streamingParts: childState.streamingParts,
+    toolNamesById: childState.toolNamesById,
     nextSection: childState.nextSection,
     idleStreamKind: childState.idleStreamKind,
     userMessageIds: childState.userMessageIds,
@@ -178,7 +181,18 @@ export function projectOpenCodeChildEvent(
 
 function trackChildMessageRoles(event: unknown, childState: OpenCodeChildProjectionState): void {
   const record = asRecord(event);
-  if (readString(record?.type) !== 'message.updated') return;
+  const type = readString(record?.type);
+  if (type === 'session.step.started') {
+    const data = asRecord(record?.data);
+    const messageId = readString(data?.assistantMessageID);
+    const modelId = readString(asRecord(data?.model)?.id);
+    if (messageId) {
+      childState.assistantMessageIds.add(messageId);
+      if (modelId) childState.assistantMessageModels.set(messageId, modelId);
+    }
+    return;
+  }
+  if (type !== 'message.updated') return;
   const info = asRecord(asRecord(record?.properties)?.info);
   const messageId = readString(info?.id);
   const role = readString(info?.role);
@@ -252,28 +266,27 @@ export function toOpenCodeTurnSourceEvent(event: Record<string, unknown>): TurnS
 export function mapOpenCodeChildTerminalStatus(type: string): 'completed' | 'failed' | 'canceled' | undefined {
   switch (type) {
     case 'session.idle':
+    case 'session.execution.succeeded':
       return 'completed';
     case 'session.error':
+    case 'session.execution.failed':
       return 'failed';
     case 'session.interrupted':
     case 'session.aborted':
+    case 'session.execution.interrupted':
       return 'canceled';
     default:
       return undefined;
   }
 }
 
-/**
- * Provider model that produced the child event's assistant message, when known.
- * The message id comes from `properties.part.messageID` (part events) or
- * `properties.messageID` (deltas); it is resolved against the model recorded
- * from that message's `message.updated` info. Unknown ids degrade to
- * `undefined` so the persisted event simply has no `model` key.
- */
 function readAssistantMessageModel(event: unknown, childState: OpenCodeChildProjectionState): string | undefined {
   const record = asRecord(event);
+  const data = asRecord(record?.data);
   const properties = asRecord(record?.properties);
-  const messageId = readString(asRecord(properties?.part)?.messageID) ?? readString(properties?.messageID);
+  const messageId = readString(data?.assistantMessageID)
+    ?? readString(asRecord(properties?.part)?.messageID)
+    ?? readString(properties?.messageID);
   return messageId ? childState.assistantMessageModels.get(messageId) : undefined;
 }
 

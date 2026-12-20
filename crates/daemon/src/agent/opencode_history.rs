@@ -98,6 +98,80 @@ mod tests {
     }
 
     #[test]
+    fn converts_opencode_v2_sqlite_schema_into_events_and_token_usage() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, agent TEXT, title TEXT, revert TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL);\
+                 CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL);\
+                 CREATE TABLE session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, call_id TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(message_id, ordinal));",
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO session_v2 VALUES ('ses-v2', NULL, 'build', 'Demo', NULL, 1000, 2000)",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO session_message VALUES ('msg-u1', 'ses-v2', 'user', 1, 1000, 1000, ?1)",
+                [r#"{"time":{"created":1000},"text":"Say hello"}"#],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO session_message VALUES ('msg-a1', 'ses-v2', 'assistant', 2, 2000, 2050, ?1)",
+                [r#"{"time":{"created":2000,"completed":2050},"agent":"build","model":{"id":"gpt-test","providerID":"codemux-openai"},"finish":"stop","cost":0,"tokens":{"input":12,"output":8,"reasoning":3,"cache":{"read":4,"write":0}}}"#],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO session_message VALUES ('msg-idle', 'ses-v2', 'idle', 3, 2060, 2060, ?1)",
+                [r#"{"time":{"created":2060},"outcome":"succeeded"}"#],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO session_part VALUES ('msg-a1', 'ses-v2', 0, 'reasoning', NULL, 2010, 2020, ?1)",
+                [r#"{"type":"reasoning","text":"Let me think."}"#],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO session_part VALUES ('msg-a1', 'ses-v2', 1, 'text', NULL, 2025, 2040, ?1)",
+                [r#"{"type":"text","text":"Hello from mock 2.0!"}"#],
+            )
+            .unwrap();
+
+        let events = load_opencode_events_from_connection(&connection, "ses-v2").unwrap();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0]["type"], "user");
+        assert_eq!(events[0]["message"]["content"][0]["text"], "Say hello");
+        assert_eq!(events[1]["type"], "assistant");
+        assert_eq!(events[1]["message"]["content"][0]["type"], "thinking");
+        assert_eq!(
+            events[1]["message"]["content"][0]["thinking"],
+            "Let me think."
+        );
+        assert_eq!(
+            events[1]["message"]["content"][1]["text"],
+            "Hello from mock 2.0!"
+        );
+        assert_eq!(events[2]["type"], "result");
+        assert_eq!(events[2]["subtype"], "success");
+
+        let usage =
+            load_latest_opencode_token_usage_from_connection(&connection, "ses-v2", "fresh")
+                .unwrap()
+                .expect("v2 token usage");
+        assert_eq!(usage.last.input_tokens, 12);
+        assert_eq!(usage.last.output_tokens, 8);
+        assert_eq!(usage.last.reasoning_output_tokens, 3);
+        assert_eq!(usage.last.cached_input_tokens, 4);
+    }
+
+    #[test]
     fn adds_success_result_event_after_opencode_assistant() {
         let connection = Connection::open_in_memory().unwrap();
         connection.execute_batch(
@@ -1633,20 +1707,64 @@ fn load_opencode_user_text(
     Ok(texts.join("\n"))
 }
 
-/// opencode 原生 revert 标记解析:`session.revert` 列存 `{messageID,partID}`
-/// JSON 文本(无标记为 NULL)。返回边界消息在有序消息列表中的下标(该消息
-/// 及其之后全部隐藏)。
+pub(crate) fn has_opencode_v2_schema(connection: &Connection) -> bool {
+    opencode_schema_version(connection) == Some(2)
+}
+
+/// 探测 `opencode.db` 的 Schema 版本：`Some(2)` = V2（`session_v2`），`Some(1)` = 1.x（`message`），
+/// `None` = 尚未初始化/缺表（调用方按空历史处理，不崩溃）。
+pub(crate) fn opencode_schema_version(connection: &Connection) -> Option<u8> {
+    if connection
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_v2' LIMIT 1",
+            [],
+            |_| Ok(()),
+        )
+        .is_ok()
+    {
+        return Some(2);
+    }
+    if connection
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'message' LIMIT 1",
+            [],
+            |_| Ok(()),
+        )
+        .is_ok()
+    {
+        return Some(1);
+    }
+    None
+}
+
+pub(crate) fn decode_opencode_v2_part(
+    message_id: &str,
+    ordinal: i64,
+    call_id: Option<String>,
+    time_created: i64,
+    raw_data: &str,
+) -> OpenCodePart {
+    OpenCodePart {
+        id: call_id.unwrap_or_else(|| format!("{}:{:06}", message_id, ordinal)),
+        time_created,
+        data: serde_json::from_str(raw_data).unwrap_or(Value::Null),
+    }
+}
+
+/// opencode 原生 revert 标记解析:`session_v2.revert`（2.x）或 `session.revert`（1.x）
+/// 存 `{messageID,partID}` JSON 文本(无标记为 NULL)。返回边界消息在有序消息列表中的下标。
 fn read_opencode_revert_boundary_index(
     connection: &Connection,
     session_id: &str,
-    ordered_rows: &[(String, i64, i64, String)],
+    ordered_rows: &[(String, Option<String>, i64, i64, String)],
 ) -> Option<usize> {
+    let query = if has_opencode_v2_schema(connection) {
+        "SELECT revert FROM session_v2 WHERE id = ?1"
+    } else {
+        "SELECT revert FROM session WHERE id = ?1"
+    };
     let revert_json: Option<String> = connection
-        .query_row(
-            "SELECT revert FROM session WHERE id = ?1",
-            [session_id],
-            |row| row.get(0),
-        )
+        .query_row(query, [session_id], |row| row.get(0))
         .ok()?;
     let revert_json = revert_json?.trim().to_string();
     if revert_json.is_empty() {
@@ -1661,7 +1779,7 @@ fn read_opencode_revert_boundary_index(
         .to_string();
     ordered_rows
         .iter()
-        .position(|(id, _, _, _)| *id == boundary_id)
+        .position(|(id, _, _, _, _)| *id == boundary_id)
 }
 
 /// 只读解析 opencode 会话的回退边界消息 id(原生 rewind 用,不删任何行)。
@@ -1684,8 +1802,16 @@ fn load_opencode_ordered_message_roles(
     connection: &Connection,
     session_id: &str,
 ) -> Result<Vec<(String, String)>, String> {
+    let query = match opencode_schema_version(connection) {
+        Some(2) => "SELECT id, type FROM session_message WHERE session_id = ?1 ORDER BY seq ASC, time_created ASC, id ASC",
+        Some(1) => "SELECT id, json_extract(data, '$.role') FROM message WHERE session_id = ?1 ORDER BY time_created ASC, id ASC",
+        _ => {
+            debug!("opencode.db missing session_v2/message tables when resolving rewind roles");
+            return Ok(Vec::new());
+        }
+    };
     let mut statement = connection
-        .prepare("SELECT id, json_extract(data, '$.role') FROM message WHERE session_id = ?1 ORDER BY time_created ASC, id ASC")
+        .prepare(query)
         .map_err(|e| format!("Failed to query OpenCode messages for rewind: {}", e))?;
     let ordered_rows = statement
         .query_map([session_id], |row| {
@@ -1716,25 +1842,55 @@ pub(crate) fn load_opencode_events_from_connection(
     connection: &Connection,
     session_id: &str,
 ) -> Result<Vec<Value>, String> {
-    let mut message_statement = connection
-        .prepare("SELECT id, time_created, time_updated, data FROM message WHERE session_id = ?1 ORDER BY time_created ASC, id ASC")
-        .map_err(|error| format!("Failed to query OpenCode messages: {}", error))?;
-    let message_rows: Vec<(String, i64, i64, String)> = message_statement
-        .query_map([session_id], |row| {
-            let id: String = row.get(0)?;
-            let time_created: i64 = row.get(1)?;
-            let time_updated: i64 = row.get(2)?;
-            let data: String = row.get(3)?;
-            Ok((id, time_created, time_updated, data))
-        })
-        .map_err(|error| format!("Failed to read OpenCode messages: {}", error))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("Failed to read OpenCode messages: {}", error))?;
+    let is_v2 = has_opencode_v2_schema(connection);
+    let message_rows: Vec<(String, Option<String>, i64, i64, String)> = if is_v2 {
+        let mut message_statement = connection
+            .prepare("SELECT id, type, time_created, time_updated, data FROM session_message WHERE session_id = ?1 ORDER BY seq ASC, time_created ASC, id ASC")
+            .map_err(|error| format!("Failed to query OpenCode 2.x messages: {}", error))?;
+        let rows = message_statement
+            .query_map([session_id], |row| {
+                let id: String = row.get(0)?;
+                let msg_type: String = row.get(1)?;
+                let time_created: i64 = row.get(2)?;
+                let time_updated: i64 = row.get(3)?;
+                let data: String = row.get(4)?;
+                Ok((id, Some(msg_type), time_created, time_updated, data))
+            })
+            .map_err(|error| format!("Failed to read OpenCode 2.x messages: {}", error))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("Failed to read OpenCode 2.x messages: {}", error))?;
+        rows
+    } else {
+        let has_v1 = connection
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'message' LIMIT 1",
+                [],
+                |_| Ok(()),
+            )
+            .is_ok();
+        if !has_v1 {
+            debug!("opencode.db has neither session_v2 nor legacy message table");
+            return Ok(Vec::new());
+        }
+        let mut message_statement = connection
+            .prepare("SELECT id, time_created, time_updated, data FROM message WHERE session_id = ?1 ORDER BY time_created ASC, id ASC")
+            .map_err(|error| format!("Failed to query OpenCode messages: {}", error))?;
+        let rows = message_statement
+            .query_map([session_id], |row| {
+                let id: String = row.get(0)?;
+                let time_created: i64 = row.get(1)?;
+                let time_updated: i64 = row.get(2)?;
+                let data: String = row.get(3)?;
+                Ok((id, None, time_created, time_updated, data))
+            })
+            .map_err(|error| format!("Failed to read OpenCode messages: {}", error))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("Failed to read OpenCode messages: {}", error))?;
+        rows
+    };
     let mut parts_by_message = load_opencode_parts_for_session(connection, session_id)?;
 
-    // opencode 原生 rewind 在 session.revert 列记录回退边界({messageID,partID}
-    // 的 JSON 文本):server 视角从该消息起全部隐藏。直接读库的时间线导入必须
-    // 应用同一标记,否则刚被回退的消息会被重新读回时间线。
+    // opencode 原生 rewind 在 session_v2.revert / session.revert 列记录回退边界。
     let revert_boundary_index =
         read_opencode_revert_boundary_index(connection, session_id, &message_rows);
     let effective_rows = revert_boundary_index
@@ -1745,9 +1901,18 @@ pub(crate) fn load_opencode_events_from_connection(
     let mut pending_success_result: Option<Value> = None;
     let mut turn_start_time: Option<i64> = None;
 
-    for (message_id, time_created, time_updated, data) in effective_rows
-        .iter()
-        .map(|(id, created, updated, raw)| (id.as_str(), *created, *updated, raw.as_str()))
+    for (message_id, row_type, time_created, time_updated, data) in
+        effective_rows
+            .iter()
+            .map(|(id, msg_type, created, updated, raw)| {
+                (
+                    id.as_str(),
+                    msg_type.as_deref(),
+                    *created,
+                    *updated,
+                    raw.as_str(),
+                )
+            })
     {
         let message: Value = serde_json::from_str(data).map_err(|error| {
             format!(
@@ -1755,10 +1920,44 @@ pub(crate) fn load_opencode_events_from_connection(
                 message_id, error
             )
         })?;
-        let role = message
-            .get("role")
-            .and_then(Value::as_str)
+        let role = row_type
+            .or_else(|| message.get("role").and_then(Value::as_str))
             .unwrap_or_default();
+        if is_v2 && role == "compaction" {
+            flush_pending_opencode_result(&mut events, &mut pending_success_result);
+            let auto = message
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(|r| r == "auto")
+                .unwrap_or(false);
+            events.push(serde_json::json!({
+                "type": "system",
+                "subtype": "compact_boundary",
+                "content": "Conversation compacted",
+                "compact_metadata": {
+                    "trigger": if auto { "auto" } else { "manual" },
+                    "pre_tokens": 0,
+                },
+                "session_id": session_id,
+                "timestamp": timestamp_string(time_created),
+            }));
+            continue;
+        }
+        if is_v2
+            && matches!(
+                role,
+                "idle"
+                    | "agent-switched"
+                    | "model-switched"
+                    | "location-switched"
+                    | "system"
+                    | "synthetic"
+                    | "skill"
+                    | "shell"
+            )
+        {
+            continue;
+        }
         if role != "user" && role != "assistant" {
             events.push(serde_json::json!({
                 "type": "diagnostic",
@@ -1778,6 +1977,38 @@ pub(crate) fn load_opencode_events_from_connection(
         let mut diagnostics = Vec::new();
         let mut has_compaction_part = false;
         let mut has_compaction_continue_part = false;
+        // OpenCode 2.x 的 user 消息正文直接存在 session_message.data.text 中，不在 session_part 表里。
+        if is_v2 && role == "user" && parts.is_empty() {
+            if let Some(text) = message
+                .get("text")
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty())
+            {
+                content.push(serde_json::json!({ "type": "text", "text": text }));
+            }
+            if let Some(files) = message.get("files").and_then(Value::as_array) {
+                for file in files {
+                    if let Some(uri) = file.get("uri").and_then(Value::as_str) {
+                        if let Some((media_type, b64)) = parse_data_image_url(uri) {
+                            let filename = file
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .filter(|n| !n.is_empty())
+                                .unwrap_or("image");
+                            content.push(serde_json::json!({
+                                "type": "image",
+                                "name": filename,
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": media_type,
+                                    "data": b64,
+                                }
+                            }));
+                        }
+                    }
+                }
+            }
+        }
         for part in parts {
             let part_type = part
                 .data
@@ -1834,16 +2065,19 @@ pub(crate) fn load_opencode_events_from_connection(
                     let call_id = part
                         .data
                         .get("callID")
+                        .or_else(|| part.data.get("id"))
                         .and_then(Value::as_str)
                         .unwrap_or(&part.id);
                     let tool_name = part
                         .data
                         .get("tool")
+                        .or_else(|| part.data.get("name"))
                         .and_then(Value::as_str)
                         .unwrap_or("unknown");
                     let state = part.data.get("state").cloned().unwrap_or(Value::Null);
                     let input = state
                         .get("input")
+                        .or_else(|| part.data.get("input"))
                         .cloned()
                         .unwrap_or_else(|| serde_json::json!({}));
                     content.push(serde_json::json!({
@@ -1854,13 +2088,19 @@ pub(crate) fn load_opencode_events_from_connection(
                     }));
                     let status = state
                         .get("status")
+                        .or_else(|| part.data.get("status"))
                         .and_then(Value::as_str)
                         .unwrap_or_default();
-                    if status == "completed" || status == "error" {
-                        let output = if status == "completed" {
-                            state.get("output")
+                    let is_v2_success = status == "success"
+                        || status == "completed"
+                        || part.data.get("content").is_some();
+                    let is_v2_error =
+                        status == "failed" || status == "error" || part.data.get("error").is_some();
+                    if is_v2_success || is_v2_error {
+                        let output = if is_v2_error {
+                            state.get("error").or_else(|| part.data.get("error"))
                         } else {
-                            state.get("error")
+                            state.get("output").or_else(|| part.data.get("content"))
                         };
                         tool_results.push(serde_json::json!({
                             "type": "user",
@@ -1872,7 +2112,7 @@ pub(crate) fn load_opencode_events_from_connection(
                                     "type": "tool_result",
                                     "tool_use_id": call_id,
                                     "content": stringify_value(output.unwrap_or(&Value::Null)),
-                                    "is_error": status == "error",
+                                    "is_error": is_v2_error,
                                 }]
                             },
                             "parent_tool_use_id": Value::Null,
@@ -2088,10 +2328,18 @@ fn load_latest_opencode_token_usage_from_connection(
     session_id: &str,
     freshness: &str,
 ) -> Result<Option<ThreadTokenUsageSnapshot>, String> {
+    let schema_version = opencode_schema_version(connection);
+    let is_v2 = schema_version == Some(2);
+    let query = match schema_version {
+        Some(2) => "SELECT id, data FROM session_message WHERE session_id = ?1 AND type = 'assistant' ORDER BY seq DESC, time_created DESC, id DESC",
+        Some(1) => "SELECT id, data FROM message WHERE session_id = ?1 ORDER BY time_created DESC, id DESC",
+        _ => {
+            debug!("opencode.db missing session_v2/message tables when reading token usage");
+            return Ok(None);
+        }
+    };
     let mut statement = connection
-        .prepare(
-            "SELECT id, data FROM message WHERE session_id = ?1 ORDER BY time_created DESC, id DESC",
-        )
+        .prepare(query)
         .map_err(|error| format!("Failed to query OpenCode token usage: {}", error))?;
     let rows = statement
         .query_map([session_id], |row| {
@@ -2110,7 +2358,7 @@ fn load_latest_opencode_token_usage_from_connection(
                 message_id, error
             )
         })?;
-        if message.get("role").and_then(Value::as_str) != Some("assistant") {
+        if !is_v2 && message.get("role").and_then(Value::as_str) != Some("assistant") {
             continue;
         }
         let Some(tokens) = message.get("tokens") else {
@@ -2185,6 +2433,32 @@ pub(crate) fn load_opencode_parts_for_session(
     connection: &Connection,
     session_id: &str,
 ) -> Result<HashMap<String, Vec<OpenCodePart>>, String> {
+    if has_opencode_v2_schema(connection) {
+        let mut statement = connection
+            .prepare("SELECT message_id, ordinal, call_id, time_created, data FROM session_part WHERE session_id = ?1 ORDER BY ordinal ASC, time_created ASC")
+            .map_err(|error| format!("Failed to query OpenCode 2.x parts: {}", error))?;
+        let rows = statement
+            .query_map([session_id], |row| {
+                let message_id: String = row.get(0)?;
+                let ordinal: i64 = row.get(1)?;
+                let call_id: Option<String> = row.get(2)?;
+                let time_created: i64 = row.get(3)?;
+                let data: String = row.get(4)?;
+                let part =
+                    decode_opencode_v2_part(&message_id, ordinal, call_id, time_created, &data);
+                Ok((message_id, part))
+            })
+            .map_err(|error| format!("Failed to read OpenCode 2.x parts: {}", error))?;
+
+        let mut parts_by_message: HashMap<String, Vec<OpenCodePart>> = HashMap::new();
+        for row in rows {
+            let (message_id, part) =
+                row.map_err(|error| format!("Failed to decode OpenCode 2.x part: {}", error))?;
+            parts_by_message.entry(message_id).or_default().push(part);
+        }
+        return Ok(parts_by_message);
+    }
+
     let mut statement = connection
         .prepare("SELECT id, message_id, time_created, data FROM part WHERE session_id = ?1 ORDER BY time_created ASC, id ASC")
         .map_err(|error| format!("Failed to query OpenCode parts: {}", error))?;
@@ -2219,6 +2493,32 @@ pub(crate) fn load_opencode_parts(
     session_id: &str,
     message_id: &str,
 ) -> Result<Vec<OpenCodePart>, String> {
+    if has_opencode_v2_schema(connection) {
+        let mut statement = connection
+            .prepare("SELECT ordinal, call_id, time_created, data FROM session_part WHERE session_id = ?1 AND message_id = ?2 ORDER BY ordinal ASC, time_created ASC")
+            .map_err(|error| format!("Failed to query OpenCode 2.x parts: {}", error))?;
+        let rows = statement
+            .query_map(rusqlite::params![session_id, message_id], |row| {
+                let ordinal: i64 = row.get(0)?;
+                let call_id: Option<String> = row.get(1)?;
+                let time_created: i64 = row.get(2)?;
+                let data: String = row.get(3)?;
+                Ok(decode_opencode_v2_part(
+                    message_id,
+                    ordinal,
+                    call_id,
+                    time_created,
+                    &data,
+                ))
+            })
+            .map_err(|error| format!("Failed to read OpenCode 2.x parts: {}", error))?;
+        return rows
+            .map(|row| {
+                row.map_err(|error| format!("Failed to decode OpenCode 2.x part: {}", error))
+            })
+            .collect();
+    }
+
     let mut statement = connection
         .prepare("SELECT id, time_created, data FROM part WHERE session_id = ?1 AND message_id = ?2 ORDER BY time_created ASC, id ASC")
         .map_err(|error| format!("Failed to query OpenCode parts: {}", error))?;

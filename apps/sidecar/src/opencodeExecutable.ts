@@ -15,7 +15,7 @@ export interface ResolveOpenCodeExecutableParams {
 }
 
 function executableNames(platform: NodeJS.Platform): string[] {
-  return platform === 'win32' ? ['opencode.cmd', 'opencode.exe', 'opencode'] : ['opencode'];
+  return platform === 'win32' ? ['opencode.exe', 'opencode.cmd', 'opencode'] : ['opencode', 'opencode.exe'];
 }
 
 function existingCandidate(
@@ -42,7 +42,7 @@ export function resolveOpenCodeExecutable({
   const pathApi = platform === 'win32' ? path.win32 : path.posix;
 
   const runtimeDirectories = [
-    pathApi.resolve(runtimePath, 'node_modules', 'opencode-ai', 'bin'),
+    pathApi.resolve(runtimePath, 'node_modules', '@opencode', 'cli', 'bin'),
     pathApi.resolve(runtimePath, 'node_modules', '.bin'),
   ];
   for (const directory of runtimeDirectories) {

@@ -317,6 +317,13 @@ pub fn pi_requires_node_22(version: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// 指定 OpenCode 版本是否为不再兼容的 1.x 旧版本（< 2.0.0）。
+pub fn opencode_is_legacy_v1(version: &str) -> bool {
+    SemverVersion::parse(version)
+        .map(|v| v.major < 2)
+        .unwrap_or(false)
+}
+
 impl NodeDetection {
     /// Node 最低主版本号。
     pub const MINIMUM_MAJOR: u64 = 18;
@@ -626,6 +633,15 @@ mod tests {
         assert!(pi_requires_node_22("0.87.1"));
         assert!(pi_requires_node_22("1.0.4"));
         assert!(!pi_requires_node_22("not-a-version"));
+    }
+
+    #[test]
+    fn opencode_is_legacy_v1_flags_versions_below_2_0() {
+        assert!(opencode_is_legacy_v1("1.18.3"));
+        assert!(opencode_is_legacy_v1("1.19.6"));
+        assert!(!opencode_is_legacy_v1("2.0.0"));
+        assert!(!opencode_is_legacy_v1("2.6.6"));
+        assert!(!opencode_is_legacy_v1("not-a-version"));
     }
 
     #[test]

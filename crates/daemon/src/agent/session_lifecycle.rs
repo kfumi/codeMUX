@@ -1305,6 +1305,14 @@ pub(crate) fn build_ensure_session_command(
                 runtime_provider.label()
             )
         })?;
+    if runtime_provider == crate::runtime::Provider::OpenCode
+        && crate::runtime::types::opencode_is_legacy_v1(&runtime_ref.runtime_version)
+    {
+        return Err(format!(
+            "当前已安装的 OpenCode {} 为 1.x 旧版本，与新版 CodeMUX 不兼容，请先在设置中升级到 OpenCode 2.x",
+            runtime_ref.runtime_version
+        ));
+    }
     cmd["runtimeRef"] = serde_json::to_value(runtime_ref).map_err(|error| {
         format!(
             "无法序列化 {} Runtime 引用: {}",
@@ -2913,7 +2921,7 @@ mod tests {
     fn builds_opencode_command_with_provider_credentials() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         let runtime_root = tempfile::tempdir().unwrap();
-        for (provider, version) in [("opencode", "1.18.3"), ("claude_code", "0.3.170")] {
+        for (provider, version) in [("opencode", "2.6.6"), ("claude_code", "0.3.170")] {
             let version_dir = runtime_root.path().join(provider).join(version);
             std::fs::create_dir_all(&version_dir).unwrap();
             std::fs::write(version_dir.join("package.json"), b"{}").unwrap();
@@ -2956,6 +2964,41 @@ mod tests {
         assert_eq!(command["apiKey"], "secret-key");
         assert_eq!(command["baseUrl"], "https://provider.example/v1");
         assert_eq!(command["runtimeGeneration"], 1);
+
+        // Legacy OpenCode 1.x runtime must be rejected with upgrade guidance.
+        let legacy_root = tempfile::tempdir().unwrap();
+        let legacy_dir = legacy_root.path().join("opencode").join("1.19.6");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::write(legacy_dir.join("package.json"), b"{}").unwrap();
+        std::fs::write(
+            legacy_root.path().join("opencode").join("current"),
+            "1.19.6",
+        )
+        .unwrap();
+        let mut legacy_state = app_state;
+        legacy_state.runtime_resolver =
+            crate::runtime::RuntimeResolver::new(legacy_root.path().to_path_buf());
+        let legacy_err = build_ensure_session_command(
+            &legacy_state,
+            "session-opencode",
+            "opencode",
+            "D:/workspace/demo".to_string(),
+            None,
+            None,
+            Some("default".to_string()),
+            None,
+            Some("opencode".to_string()),
+            Some("opencode".to_string()),
+            Some(1),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(legacy_err.contains("1.19.6"));
+        assert!(legacy_err.contains("OpenCode 2.x"));
+        let mut app_state = legacy_state;
+        app_state.runtime_resolver =
+            crate::runtime::RuntimeResolver::new(runtime_root.path().to_path_buf());
 
         let claude_command = build_ensure_session_command(
             &app_state,
@@ -3158,7 +3201,7 @@ mod tests {
     fn builds_ensure_command_with_timeouts() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         let runtime_root = tempfile::tempdir().unwrap();
-        for (provider, version) in [("opencode", "1.18.3"), ("claude_code", "0.3.170")] {
+        for (provider, version) in [("opencode", "2.6.6"), ("claude_code", "0.3.170")] {
             let version_dir = runtime_root.path().join(provider).join(version);
             std::fs::create_dir_all(&version_dir).unwrap();
             std::fs::write(version_dir.join("package.json"), b"{}").unwrap();

@@ -5,7 +5,6 @@ import * as os from 'node:os';
 import {
   loadClaudeSdk,
   loadOpenCodeClientSdk,
-  loadOpenCodeServerSdk,
 } from './sdkLoader.js';
 import { loadProviderRuntime, type RuntimeLoadResult } from './runtimeLoader.js';
 import type { ProviderRuntimeRef } from './runtimeContract.js';
@@ -91,79 +90,30 @@ describe('sdkLoader', () => {
   });
 
   describe('loadOpenCodeClientSdk', () => {
-    it('loads OpenCode client SDK from runtime path via runtimeRequire', async () => {
-      const runtimePath = path.join(tmpDir, 'opencode', '1.18.3');
+    it('loads OpenCode 2.x @opencode/client from runtime path via runtimeRequire', async () => {
+      const runtimePath = path.join(tmpDir, 'opencode', '2.6.6');
       createRuntimePack(runtimePath);
-      // @opencode-ai/sdk/client is a scoped subpath
-      const pkgDir = path.join(runtimePath, 'node_modules', '@opencode-ai', 'sdk');
+      const pkgDir = path.join(runtimePath, 'node_modules', '@opencode', 'client');
       fs.mkdirSync(pkgDir, { recursive: true });
-      // Create the client subpath module
-      const clientDir = path.join(pkgDir, 'client');
-      fs.mkdirSync(clientDir, { recursive: true });
       fs.writeFileSync(
-        path.join(clientDir, 'index.js'),
-        'module.exports.createOpencodeClient = function() { return { session: {} }; };',
+        path.join(pkgDir, 'index.js'),
+        'module.exports.OpenCode = { make: function() { return { session: {} }; } };',
       );
-      fs.writeFileSync(
-        path.join(clientDir, 'package.json'),
-        JSON.stringify({ name: '@opencode-ai/sdk-client', version: '0.0.0', type: 'commonjs' }),
-      );
-      // Main package.json with exports mapping
       fs.writeFileSync(
         path.join(pkgDir, 'package.json'),
         JSON.stringify({
-          name: '@opencode-ai/sdk',
-          version: '1.18.3',
+          name: '@opencode/client',
+          version: '2.6.6',
           type: 'commonjs',
-          exports: {
-            './client': './client/index.js',
-            './server': './server/index.js',
-          },
+          main: './index.js',
         }),
       );
 
       const loaded = loadProviderRuntime(makeRef(runtimePath)) as RuntimeLoadResult;
       const sdk = await loadOpenCodeClientSdk(loaded);
-      expect(typeof sdk.createOpencodeClient).toBe('function');
-      const client = sdk.createOpencodeClient({ baseUrl: 'http://localhost', directory: '/tmp' });
+      expect(typeof sdk.OpenCode.make).toBe('function');
+      const client = sdk.OpenCode.make({ baseUrl: 'http://localhost' });
       expect(client).toHaveProperty('session');
-    });
-  });
-
-  describe('loadOpenCodeServerSdk', () => {
-    it('loads OpenCode server SDK from runtime path via runtimeRequire', async () => {
-      const runtimePath = path.join(tmpDir, 'opencode', '1.18.3');
-      createRuntimePack(runtimePath);
-      const pkgDir = path.join(runtimePath, 'node_modules', '@opencode-ai', 'sdk');
-      fs.mkdirSync(pkgDir, { recursive: true });
-      const serverDir = path.join(pkgDir, 'server');
-      fs.mkdirSync(serverDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(serverDir, 'index.js'),
-        'module.exports.createOpencodeServer = async function() { return { url: "http://127.0.0.1:4097", close: () => {} }; };',
-      );
-      fs.writeFileSync(
-        path.join(serverDir, 'package.json'),
-        JSON.stringify({ name: '@opencode-ai/sdk-server', version: '0.0.0', type: 'commonjs' }),
-      );
-      fs.writeFileSync(
-        path.join(pkgDir, 'package.json'),
-        JSON.stringify({
-          name: '@opencode-ai/sdk',
-          version: '1.18.3',
-          type: 'commonjs',
-          exports: {
-            './client': './client/index.js',
-            './server': './server/index.js',
-          },
-        }),
-      );
-
-      const loaded = loadProviderRuntime(makeRef(runtimePath)) as RuntimeLoadResult;
-      const sdk = await loadOpenCodeServerSdk(loaded);
-      expect(typeof sdk.createOpencodeServer).toBe('function');
-      const server = await sdk.createOpencodeServer({ hostname: '127.0.0.1', port: 0 });
-      expect(server).toHaveProperty('url');
     });
   });
 

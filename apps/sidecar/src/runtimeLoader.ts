@@ -212,7 +212,7 @@ function claudePlatformPackageName(
 /**
  * 从 Runtime 加载结果解析 OpenCode 可执行文件路径。
  *
- * 查找 `node_modules/opencode-ai/bin/opencode[.cmd|.exe]`。
+ * 查找 `node_modules/@opencode/cli/bin/opencode[.exe|.cmd]`。
  */
 export function resolveOpenCodeFromRuntime(
   loaded: RuntimeLoadResult,
@@ -220,10 +220,10 @@ export function resolveOpenCodeFromRuntime(
 ): string | undefined {
   const names =
     platform === 'win32'
-      ? ['opencode.cmd', 'opencode.exe', 'opencode']
-      : ['opencode'];
+      ? ['opencode.exe', 'opencode.cmd', 'opencode']
+      : ['opencode', 'opencode.exe'];
 
-  const binDir = path.join(loaded.nodeModulesPath, 'opencode-ai', 'bin');
+  const binDir = path.join(loaded.nodeModulesPath, '@opencode', 'cli', 'bin');
   for (const name of names) {
     const candidate = path.join(binDir, name);
     if (fs.existsSync(candidate)) return candidate;
@@ -364,7 +364,7 @@ export function sdkPackageName(provider: Provider): string {
     case 'codex':
       return '@openai/codex';
     case 'opencode':
-      return '@opencode-ai/sdk';
+      return '@opencode/client';
     case 'pi':
       return '@earendil-works/pi-coding-agent';
   }

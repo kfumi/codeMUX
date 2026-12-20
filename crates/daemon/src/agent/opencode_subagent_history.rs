@@ -134,10 +134,13 @@ fn query_child_sessions(
     connection: &Connection,
     parent_session_id: &str,
 ) -> Result<Vec<ChildSession>, String> {
+    let query = match super::opencode_history::opencode_schema_version(connection) {
+        Some(2) => "SELECT id, agent, title FROM session_v2 WHERE parent_id = ?1 ORDER BY time_created ASC, id ASC",
+        Some(1) => "SELECT id, agent, title FROM session WHERE parent_id = ?1 ORDER BY time_created ASC, id ASC",
+        _ => return Ok(Vec::new()),
+    };
     let mut statement = connection
-        .prepare(
-            "SELECT id, agent, title FROM session WHERE parent_id = ?1 ORDER BY time_created ASC, id ASC",
-        )
+        .prepare(query)
         .map_err(|error| format!("Failed to query OpenCode child sessions: {}", error))?;
     let rows = statement
         .query_map([parent_session_id], |row| {
@@ -263,6 +266,34 @@ fn query_child_messages(
     connection: &Connection,
     child_session_id: &str,
 ) -> Result<Vec<ChildMessage>, String> {
+    match super::opencode_history::opencode_schema_version(connection) {
+        Some(2) => {
+            let mut statement = connection
+                .prepare(
+                    "SELECT id, time_created, type FROM session_message WHERE session_id = ?1 ORDER BY seq ASC, time_created ASC, id ASC",
+                )
+                .map_err(|error| format!("Failed to query OpenCode 2.x child messages: {}", error))?;
+            let rows = statement
+                .query_map([child_session_id], |row| {
+                    let id: String = row.get(0)?;
+                    let time_created: i64 = row.get(1)?;
+                    let role: String = row.get(2)?;
+                    Ok((id, time_created, role))
+                })
+                .map_err(|error| {
+                    format!("Failed to read OpenCode 2.x child messages: {}", error)
+                })?;
+            let collected = rows
+                .map(|r| {
+                    r.map_err(|e| format!("Failed to decode OpenCode 2.x child message: {}", e))
+                })
+                .collect();
+            return collected;
+        }
+        Some(1) => {}
+        _ => return Ok(Vec::new()),
+    }
+
     let mut statement = connection
         .prepare(
             "SELECT id, time_created, data FROM message WHERE session_id = ?1 ORDER BY time_created ASC, id ASC",
@@ -430,6 +461,33 @@ fn load_session_parts(
     connection: &Connection,
     session_id: &str,
 ) -> Result<Vec<OpenCodePart>, String> {
+    if super::opencode_history::has_opencode_v2_schema(connection) {
+        let mut statement = connection
+            .prepare("SELECT message_id, ordinal, call_id, time_created, data FROM session_part WHERE session_id = ?1 ORDER BY time_created ASC, ordinal ASC")
+            .map_err(|error| format!("Failed to query OpenCode 2.x parts: {}", error))?;
+        let rows = statement
+            .query_map([session_id], |row| {
+                let message_id: String = row.get(0)?;
+                let ordinal: i64 = row.get(1)?;
+                let call_id: Option<String> = row.get(2)?;
+                let time_created: i64 = row.get(3)?;
+                let data: String = row.get(4)?;
+                Ok(super::opencode_history::decode_opencode_v2_part(
+                    &message_id,
+                    ordinal,
+                    call_id,
+                    time_created,
+                    &data,
+                ))
+            })
+            .map_err(|error| format!("Failed to read OpenCode 2.x parts: {}", error))?;
+        return rows
+            .map(|row| {
+                row.map_err(|error| format!("Failed to decode OpenCode 2.x part: {}", error))
+            })
+            .collect();
+    }
+
     let mut statement = connection
         .prepare("SELECT id, time_created, data FROM part WHERE session_id = ?1 ORDER BY time_created ASC, id ASC")
         .map_err(|error| format!("Failed to query OpenCode parts: {}", error))?;
@@ -657,5 +715,47 @@ mod tests {
             .unwrap();
         let entries = load_opencode_session_subagent_history(&connection, "parent-1", "app-1");
         assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn loads_v2_child_sessions_and_tolerates_missing_tables() {
+        let empty = Connection::open_in_memory().unwrap();
+        assert!(load_opencode_session_subagent_history(&empty, "parent-1", "app-1").is_empty());
+
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, agent TEXT, title TEXT, revert TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL);\
+             CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL);\
+             CREATE TABLE session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, call_id TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(message_id, ordinal));",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_v2 VALUES ('parent-v2', NULL, 'build', 'root', NULL, 1000, 1000)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_v2 VALUES ('child-v2', 'parent-v2', 'explore', 'inspect', NULL, 2000, 2000)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_message VALUES ('m-a1', 'child-v2', 'assistant', 1, 2100, 2100, '{}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_part VALUES ('m-a1', 'child-v2', 0, 'text', NULL, 2101, 2101, ?1)",
+            [r#"{"type":"text","text":"v2 child done"}"#],
+        )
+        .unwrap();
+
+        let entries = load_opencode_session_subagent_history(&conn, "parent-v2", "app-1");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].upsert["title"], "explore");
+        assert!(entries[0]
+            .timeline
+            .iter()
+            .any(|e| e["event"]["content"][0]["text"] == "v2 child done"));
     }
 }

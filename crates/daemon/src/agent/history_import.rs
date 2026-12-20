@@ -893,17 +893,26 @@ fn discover_opencode(home: &Path) -> Result<Vec<DiscoveredSnapshot>, String> {
     };
     let connection = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|error| format!("Failed to open OpenCode database for discovery: {error}"))?;
+    let is_v2 = opencode_history::has_opencode_v2_schema(&connection);
     let metadata_rows = {
-        let mut statement = match connection.prepare(
-            "SELECT session_id, COUNT(*), MIN(time_created), MAX(time_updated) FROM message GROUP BY session_id ORDER BY session_id ASC",
-        ) {
+        let primary_sql = if is_v2 {
+            "SELECT session_id, COUNT(*), MIN(time_created), MAX(time_updated) FROM session_message GROUP BY session_id ORDER BY session_id ASC"
+        } else {
+            "SELECT session_id, COUNT(*), MIN(time_created), MAX(time_updated) FROM message GROUP BY session_id ORDER BY session_id ASC"
+        };
+        let fallback_sql = if is_v2 {
+            "SELECT session_id, COUNT(*), MIN(time_created), MAX(time_created) FROM session_message GROUP BY session_id ORDER BY session_id ASC"
+        } else {
+            "SELECT session_id, COUNT(*), MIN(time_created), MAX(time_created) FROM message GROUP BY session_id ORDER BY session_id ASC"
+        };
+        let mut statement = match connection.prepare(primary_sql) {
             Ok(statement) => statement,
-            Err(_) => match connection.prepare(
-                "SELECT session_id, COUNT(*), MIN(time_created), MAX(time_created) FROM message GROUP BY session_id ORDER BY session_id ASC",
-            ) {
+            Err(_) => match connection.prepare(fallback_sql) {
                 Ok(statement) => statement,
                 Err(error) => {
-                    return Err(format!("Failed to inspect OpenCode message metadata: {error}"));
+                    return Err(format!(
+                        "Failed to inspect OpenCode message metadata: {error}"
+                    ));
                 }
             },
         };
@@ -1113,13 +1122,18 @@ fn opencode_session_fingerprint(
             ))
         })
     };
-    let (message_count, created, updated) = read_metadata(
-        "SELECT COUNT(*), MIN(time_created), MAX(time_updated) FROM message WHERE session_id = ?1",
-    )
+    let is_v2 = opencode_history::has_opencode_v2_schema(connection);
+    let (message_count, created, updated) = read_metadata(if is_v2 {
+        "SELECT COUNT(*), MIN(time_created), MAX(time_updated) FROM session_message WHERE session_id = ?1"
+    } else {
+        "SELECT COUNT(*), MIN(time_created), MAX(time_updated) FROM message WHERE session_id = ?1"
+    })
     .or_else(|_| {
-        read_metadata(
-            "SELECT COUNT(*), MIN(time_created), MAX(time_created) FROM message WHERE session_id = ?1",
-        )
+        read_metadata(if is_v2 {
+            "SELECT COUNT(*), MIN(time_created), MAX(time_created) FROM session_message WHERE session_id = ?1"
+        } else {
+            "SELECT COUNT(*), MIN(time_created), MAX(time_created) FROM message WHERE session_id = ?1"
+        })
     })
     .map_err(|error| format!("Failed to recheck OpenCode session metadata: {error}"))?;
     Ok(format!(
@@ -1226,9 +1240,12 @@ fn hydrate_selected_opencode_snapshots(
 /// opencode 会话标题映射：session.id -> session.title。查询失败（旧版 schema
 /// 无 title 列等）返回空映射，调用方按“无原生标题”继续发现。
 fn opencode_session_titles(connection: &Connection) -> HashMap<String, String> {
-    let Ok(mut statement) =
-        connection.prepare("SELECT id, title FROM session WHERE title IS NOT NULL")
-    else {
+    let query = if opencode_history::has_opencode_v2_schema(connection) {
+        "SELECT id, title FROM session_v2 WHERE title IS NOT NULL"
+    } else {
+        "SELECT id, title FROM session WHERE title IS NOT NULL"
+    };
+    let Ok(mut statement) = connection.prepare(query) else {
         return HashMap::new();
     };
     let Ok(rows) = statement.query_map([], |row| {
@@ -1244,9 +1261,12 @@ fn opencode_session_titles(connection: &Connection) -> HashMap<String, String> {
 /// opencode 项目目录映射：session.id -> session.directory。查询失败（旧版
 /// schema 没有 session 表等）返回空映射，调用方按“无 cwd”继续发现。
 fn opencode_session_directories(connection: &Connection) -> HashMap<String, String> {
-    let Ok(mut statement) =
-        connection.prepare("SELECT id, directory FROM session WHERE directory IS NOT NULL")
-    else {
+    let query = if opencode_history::has_opencode_v2_schema(connection) {
+        "SELECT id, directory FROM session_v2 WHERE directory IS NOT NULL"
+    } else {
+        "SELECT id, directory FROM session WHERE directory IS NOT NULL"
+    };
+    let Ok(mut statement) = connection.prepare(query) else {
         return HashMap::new();
     };
     let Ok(rows) = statement.query_map([], |row| {
@@ -2213,5 +2233,25 @@ mod tests {
             },
             true,
         ));
+    }
+
+    #[test]
+    fn opencode_v2_session_titles_and_directories_read_from_session_v2() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, title TEXT, directory TEXT);\
+             INSERT INTO session_v2 VALUES ('ses-v2-1', 'My V2 Chat', 'D:/repo/demo');",
+        )
+        .unwrap();
+        let titles = super::opencode_session_titles(&conn);
+        let dirs = super::opencode_session_directories(&conn);
+        assert_eq!(
+            titles.get("ses-v2-1").map(String::as_str),
+            Some("My V2 Chat")
+        );
+        assert_eq!(
+            dirs.get("ses-v2-1").map(String::as_str),
+            Some("D:/repo/demo")
+        );
     }
 }

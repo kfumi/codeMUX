@@ -44,6 +44,8 @@ export interface OpenCodeEventContext extends RuntimeEventContext {
   userMessageIds?: ReadonlySet<string>;
   eventIdFactory: () => string;
   streamingParts?: Map<string, StreamingPartState>;
+  /** OpenCode 2.x `session.tool.input.started` 携带工具名，后续 `session.tool.called` 仅带 id 与 input。 */
+  toolNamesById?: Map<string, string>;
   nextSection?: { kind: NextSectionKind };
   /**
    * When session.next.* is absent, field=text is ambiguous (reasoning + answer both use it).
@@ -91,14 +93,25 @@ export function getOpenCodePayloadKey(event: unknown): string {
 
 export function getOpenCodeEventSessionId(event: unknown): string | undefined {
   const record = asRecord(event);
+  const data = asRecord(record?.data);
+  const form = asRecord(data?.form);
   const properties = asRecord(record?.properties);
   const info = asRecord(properties?.info);
   const part = asRecord(properties?.part);
-  return readString(properties?.sessionID) ?? readString(info?.sessionID) ?? readString(part?.sessionID);
+  return readString(data?.sessionID)
+    ?? readString(form?.sessionID)
+    ?? readString(properties?.sessionID)
+    ?? readString(info?.sessionID)
+    ?? readString(part?.sessionID);
 }
 
 export function getOpenCodeToolId(event: unknown): string | undefined {
   const record = asRecord(event);
+  const type = typeof record?.type === 'string' ? record.type : '';
+  if (type.startsWith('session.tool.')) {
+    const data = asRecord(record?.data);
+    return readString(data?.id);
+  }
   const properties = asRecord(record?.properties);
   const part = asRecord(properties?.part);
   return readString(part?.callID) ?? readString(part?.id);
@@ -106,6 +119,16 @@ export function getOpenCodeToolId(event: unknown): string | undefined {
 
 export function getOpenCodeToolStatus(event: unknown): string | undefined {
   const record = asRecord(event);
+  const type = typeof record?.type === 'string' ? record.type : '';
+  if (type === 'session.tool.input.started' || type === 'session.tool.called' || type === 'session.tool.progress') {
+    return 'running';
+  }
+  if (type === 'session.tool.success') {
+    return 'completed';
+  }
+  if (type === 'session.tool.failed') {
+    return 'error';
+  }
   const properties = asRecord(record?.properties);
   const part = asRecord(properties?.part);
   const state = asRecord(part?.state);
@@ -122,12 +145,18 @@ export function getOpenCodePermissionMetadata(
   const metadata = asRecord(properties?.metadata);
   const patterns = readArray(properties?.patterns);
   const always = readArray(properties?.always);
+  const resources = readArray(properties?.resources);
+  const save = readArray(properties?.save);
   const tool = asRecord(properties?.tool);
+  const source = asRecord(properties?.source);
   const normalized: Record<string, unknown> = { ...(metadata ?? {}) };
 
   if (normalized.patterns === undefined && patterns) normalized.patterns = patterns;
   if (normalized.always === undefined && always) normalized.always = always;
+  if (normalized.resources === undefined && resources) normalized.resources = resources;
+  if (normalized.save === undefined && save) normalized.save = save;
   if (normalized.tool === undefined && tool) normalized.tool = tool;
+  if (normalized.source === undefined && source) normalized.source = source;
 
   return Object.keys(normalized).length > 0 ? normalized : undefined;
 }
@@ -141,6 +170,7 @@ export function toCodeMuxEvent(event: unknown, context: OpenCodeEventContext): C
   const type = typeof record?.type === 'string' ? record.type : 'unknown';
   if (type === 'server.heartbeat') return [];
   const properties = asRecord(record?.properties) ?? {};
+  const data = asRecord(record?.data) ?? {};
   const eventSessionId = getOpenCodeEventSessionId(event);
   const sessionId = eventSessionId;
   if (isTerminalSessionEvent(type) && sessionId && context.terminalSessionIds?.has(sessionId)) return [];
@@ -156,6 +186,211 @@ export function toCodeMuxEvent(event: unknown, context: OpenCodeEventContext): C
     return events.map((output, index) => ({ ...output, sequence: context.sequence + index }));
   }
   switch (type) {
+    // ── OpenCode 2.x 类型化流式与生命周期事件 ─────────────────────────────
+    case 'session.reasoning.started':
+    case 'session.text.started': {
+      const kind = type === 'session.reasoning.started' ? 'thinking' : 'text';
+      const messageId = readString(data.assistantMessageID);
+      const ordinal = readNumber(data.ordinal) ?? 0;
+      if (shouldSuppressCompactionSummaryStream(context, messageId)) break;
+      const partKey = `${messageId ?? 'msg'}:${kind}:${ordinal}`;
+      if (context.streamingParts && !context.streamingParts.has(partKey)) {
+        const index = context.streamingParts.size;
+        context.streamingParts.set(partKey, {
+          kind,
+          index,
+          started: false,
+          ...(messageId ? { messageId } : {}),
+        });
+      }
+      break;
+    }
+    case 'session.reasoning.delta':
+    case 'session.text.delta': {
+      const kind = type === 'session.reasoning.delta' ? 'thinking' : 'text';
+      const messageId = readString(data.assistantMessageID);
+      const ordinal = readNumber(data.ordinal) ?? 0;
+      const delta = readString(data.delta);
+      if (shouldSuppressCompactionSummaryStream(context, messageId) || !delta || !context.streamingParts) break;
+      const partKey = `${messageId ?? 'msg'}:${kind}:${ordinal}`;
+      let partState = context.streamingParts.get(partKey);
+      if (!partState) {
+        partState = {
+          kind,
+          index: context.streamingParts.size,
+          started: false,
+          ...(messageId ? { messageId } : {}),
+        };
+        context.streamingParts.set(partKey, partState);
+      }
+      if (!partState.started) {
+        partState.started = true;
+        events.push(buildStreamEvent(context.sessionId, {
+          type: 'content_block_start',
+          index: partState.index,
+          content_block: kind === 'thinking'
+            ? { type: 'thinking', thinking: '' }
+            : { type: 'text', text: '' },
+        }));
+      }
+      partState.streamedText = (partState.streamedText ?? '') + delta;
+      events.push(buildStreamEvent(context.sessionId, {
+        type: 'content_block_delta',
+        index: partState.index,
+        delta: kind === 'thinking'
+          ? { type: 'thinking_delta', thinking: delta }
+          : { type: 'text_delta', text: delta },
+      }));
+      break;
+    }
+    case 'session.reasoning.ended':
+    case 'session.text.ended': {
+      const kind = type === 'session.reasoning.ended' ? 'thinking' : 'text';
+      const messageId = readString(data.assistantMessageID) ?? '';
+      const ordinal = readNumber(data.ordinal) ?? 0;
+      if (shouldSuppressCompactionSummaryStream(context, messageId || undefined)) break;
+      const partKey = `${messageId || 'msg'}:${kind}:${ordinal}`;
+      const partState = context.streamingParts?.get(partKey);
+      if (partState?.started) {
+        events.push(buildStreamEvent(context.sessionId, { type: 'content_block_stop', index: partState.index }));
+      }
+      const text = readString(data.text) ?? partState?.streamedText ?? '';
+      finalizeStreamedPart(context, sessionId, partState, messageId, kind, text, events);
+      break;
+    }
+    case 'session.tool.input.started': {
+      const callId = readString(data.id);
+      const name = readString(data.name);
+      if (callId && name) {
+        context.toolNamesById?.set(callId, name);
+      }
+      break;
+    }
+    case 'session.tool.called': {
+      const messageId = readString(data.assistantMessageID);
+      flushUnfinalizedStreamedParts(context, sessionId, messageId, events);
+      const callId = readString(data.id) ?? 'unknown-tool';
+      if (context.terminalToolIds?.has(callId)) break;
+      const toolName = readString(data.name) ?? context.toolNamesById?.get(callId) ?? 'unknown';
+      const isQuestionTool = toolName === 'question'
+        || toolName === 'request_user_input'
+        || toolName === 'AskUserQuestion'
+        || toolName === 'askUserQuestion'
+        || toolName === 'ask_user_question'
+        || toolName === 'form';
+      if (isQuestionTool) break;
+      events.push(buildToolStartedEvent(context, callId, toolName, asRecord(data.input) ?? {}));
+      break;
+    }
+    case 'session.tool.success':
+    case 'session.tool.failed': {
+      const callId = readString(data.id) ?? 'unknown-tool';
+      if (context.terminalToolIds?.has(callId)) break;
+      const isError = type === 'session.tool.failed';
+      const contentText = formatV2ToolResultContent(data.content, isError ? data.error : undefined);
+      events.push(buildToolFinishedEvent(context, callId, contentText, isError));
+      break;
+    }
+    case 'session.compaction.started':
+      events.push(buildEnvelope({
+        type: 'system_event',
+        subtype: 'status',
+        status: 'compacting',
+      }, context, sessionId));
+      break;
+    case 'session.compaction.ended':
+      if (sessionId && context.compactionBoundarySessionIds?.has(sessionId)) break;
+      if (sessionId) context.compactionBoundarySessionIds?.add(sessionId);
+      events.push(buildEnvelope({
+        type: 'system_event',
+        subtype: 'compact_boundary',
+        content: 'Conversation compacted',
+        compact_metadata: {
+          trigger: readString(data.reason) === 'auto' ? 'auto' : 'manual',
+          pre_tokens: 0,
+        },
+      }, context, sessionId));
+      break;
+    case 'session.compaction.failed':
+      events.push(buildEnvelope({
+        type: 'system_event',
+        subtype: 'compact_failed',
+        status: 'compact_failed',
+      }, context, sessionId));
+      break;
+    case 'session.execution.succeeded':
+      events.push(buildTurnFinishedEvent(context, 'completed', sessionId));
+      break;
+    case 'session.execution.failed': {
+      const error = data.error ?? data;
+      const outcome = isInterruptedError(error) ? 'interrupted' : 'failed';
+      const errorText = errorMessage(error);
+      const isTimeout = isTimeoutError(error);
+      const isProviderQuota = isProviderQuotaError(error);
+      events.push(buildTurnErrorEvent(context, isTimeout ? 'timeout' : isProviderQuota ? 'provider_quota' : outcome, errorText, sessionId));
+      events.push(buildTurnFinishedEvent(context, outcome, sessionId, errorText));
+      break;
+    }
+    case 'session.execution.interrupted':
+      events.push(buildTurnFinishedEvent(context, 'interrupted', sessionId, 'OpenCode session interrupted by user'));
+      break;
+    case 'session.retry.scheduled': {
+      const errorText = errorMessage(data.error ?? data);
+      events.push(buildEnvelope({
+        type: 'system_event',
+        subtype: 'api_retry',
+        attempt: readNumber(data.attempt) ?? 0,
+        max_retries: readNumber(data.maxRetries) ?? 5,
+        error: errorText,
+      }, context, sessionId));
+      break;
+    }
+    case 'session.execution.started':
+    case 'session.step.started':
+    case 'session.step.first-token':
+    case 'session.step.streamed':
+    case 'session.step.ended':
+    case 'session.step.failed':
+    case 'session.usage.updated':
+    case 'session.inbox.enqueued':
+    case 'session.inbox.delivered':
+    case 'session.inbox.cancelled':
+    case 'session.inbox.delivery.changed':
+    case 'session.instructions.updated':
+    case 'session.renamed':
+    case 'session.created':
+    case 'session.deleted':
+    case 'session.forked':
+    case 'session.agent.selected':
+    case 'session.model.selected':
+    case 'session.metadata.updated':
+    case 'session.permissions':
+    case 'session.revert.staged':
+    case 'session.revert.committed':
+    case 'session.revert.cleared':
+    case 'session.tool.input.delta':
+    case 'session.tool.input.ended':
+    case 'session.tool.progress':
+    case 'session.tool.durable':
+    case 'session.compaction.delta':
+    case 'permission.replied':
+    case 'form.replied':
+    case 'form.cancelled':
+    case 'integration.updated':
+    case 'provider.updated':
+    case 'model.updated':
+    case 'agent.updated':
+    case 'command.updated':
+    case 'skill.updated':
+    case 'artifact.updated':
+    case 'websearch.updated':
+    case 'reference.updated':
+    case 'plugin.updated':
+    case 'models-dev.refreshed':
+    case 'config.updated':
+    case 'mcp.status.changed':
+    case 'mcp.resources.changed':
+      break;
     case 'message.part.updated': {
       const part = asRecord(properties.part);
       if (!part) break;
@@ -387,7 +622,7 @@ export function toCodeMuxEvent(event: unknown, context: OpenCodeEventContext): C
       // synthesized from mutation tool events instead of git diffs.
       break;
     case 'session.status': {
-      const status = asRecord(properties.status);
+      const status = asRecord(data.status) ?? asRecord(properties.status);
       const statusType = readString(status?.type) ?? 'unknown';
       if (statusType === 'retry') {
         const retryDelayMs = status!.next ? Math.max(0, Number(status!.next) - Date.now()) : undefined;
@@ -480,14 +715,15 @@ export function toCodeMuxEvent(event: unknown, context: OpenCodeEventContext): C
       break;
     case 'permission.updated':
     case 'permission.asked': {
-      const permissionType = readString(properties.type) ?? readString(properties.permission) ?? 'unknown';
-      const metadata = getOpenCodePermissionMetadata(properties);
+      const payload = Object.keys(data).length > 0 ? data : properties;
+      const permissionType = readString(payload.action) ?? readString(payload.type) ?? readString(payload.permission) ?? 'unknown';
+      const metadata = getOpenCodePermissionMetadata(payload);
       events.push(buildEnvelope({
         type: 'permission_requested',
-        request_id: readString(properties.id) ?? `permission-${context.sequence}`,
-        permission_id: readString(properties.id),
+        request_id: readString(payload.id) ?? `permission-${context.sequence}`,
+        permission_id: readString(payload.id),
         permission_type: permissionType,
-        description: readString(properties.title) ?? permissionType,
+        description: readString(payload.message) ?? readString(payload.title) ?? permissionType,
         ...(metadata ? { metadata } : {}),
         event_id: context.eventIdFactory(),
       }, context, sessionId));
@@ -749,8 +985,43 @@ export function isOpenCodeSessionScopedEvent(type: string): boolean {
   return type.startsWith('session.') || type.startsWith('message.') || type.startsWith('tool.') || type.startsWith('permission.');
 }
 
+export function isTerminalOpenCodeEvent(type: string): boolean {
+  return type === 'session.idle'
+    || type === 'session.execution.succeeded'
+    || type === 'session.execution.failed'
+    || type === 'session.execution.interrupted'
+    || type === 'session.error'
+    || type === 'session.interrupted'
+    || type === 'session.aborted'
+    || type === 'server.disconnected'
+    || type === 'server.error'
+    || type === 'disconnect'
+    || type === 'connection.error';
+}
+
 function isTerminalSessionEvent(type: string): boolean {
-  return type === 'session.idle' || type === 'session.error' || type === 'session.interrupted' || type === 'session.aborted' || type === 'server.disconnected' || type === 'server.error' || type === 'disconnect' || type === 'connection.error';
+  return isTerminalOpenCodeEvent(type);
+}
+
+function formatV2ToolResultContent(content: unknown, error: unknown): string {
+  if (Array.isArray(content) && content.length > 0) {
+    const texts: string[] = [];
+    for (const item of content) {
+      const rec = asRecord(item);
+      if (rec && rec.type === 'text' && typeof rec.text === 'string') {
+        texts.push(rec.text);
+      } else if (item !== undefined) {
+        texts.push(serializeToolValue(item));
+      }
+    }
+    if (texts.length > 0) {
+      return texts.join('\n');
+    }
+  }
+  if (error !== undefined) {
+    return errorMessage(error);
+  }
+  return '';
 }
 
 function serializeToolValue(value: unknown): string {

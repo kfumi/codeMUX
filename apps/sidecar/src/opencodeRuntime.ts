@@ -5,6 +5,7 @@ import { OpenCodePermissionRegistry, type OpenCodePermissionResponse } from './o
 import {
   getOpenCodeEventIdentity,
   isOpenCodeSessionScopedEvent,
+  isTerminalOpenCodeEvent,
   getOpenCodeEventSessionId,
   getOpenCodePayloadKey,
   getOpenCodeToolId,
@@ -93,6 +94,7 @@ export class OpenCodeRuntime {
   /** Tool call ids currently in the `running` state. Drives the idle guard: while any tool is running, the guard is suspended so long-running tool execution (e.g. builds, installs) is not mistaken for a hang. The tool layer is authoritative for its own timeouts. */
   private readonly runningToolIds = new Set<string>();
   private readonly pendingQuestionIds = new Set<string>();
+  private readonly pendingFormFieldKeys = new Map<string, string[]>();
   private pendingTurnCompletion: { resolve: () => void; reject: (reason: unknown) => void; sessionId: string } | undefined;
   private manualCompactionInFlight = false;
   private readonly pendingTaskToolCallIds = new Set<string>();
@@ -101,6 +103,7 @@ export class OpenCodeRuntime {
   private readonly assistantMessageIds = new Set<string>();
   private readonly userMessageIds = new Set<string>();
   private readonly streamingParts = new Map<string, import('./opencodeEvents.js').StreamingPartState>();
+  private readonly toolNamesById = new Map<string, string>();
   private readonly nextSection: { kind: import('./opencodeEvents.js').NextSectionKind } = { kind: 'idle' };
   private readonly idleStreamKind: { kind: 'thinking' | 'text' } = { kind: 'thinking' };
   private eventSequence = 0;
@@ -455,7 +458,30 @@ export class OpenCodeRuntime {
         const payload = cancelled
           ? answers.map(() => [ASK_USER_QUESTION_IGNORED_MESSAGE])
           : answers;
-        await client.respondToQuestion({ requestId, answers: payload, directory: this.config.cwd });
+        const fieldKeys = this.pendingFormFieldKeys.get(requestId);
+        this.pendingFormFieldKeys.delete(requestId);
+        if (cancelled && fieldKeys && client.cancelQuestion) {
+          await client.cancelQuestion({
+            sessionId: this.agentSessionId,
+            requestId,
+          });
+        } else {
+          const answerMap = fieldKeys
+            ? Object.fromEntries(
+                fieldKeys.map((key, idx) => {
+                  const entry = payload[idx] ?? [];
+                  return [key, entry.length <= 1 ? (entry[0] ?? '') : entry];
+                }),
+              )
+            : undefined;
+          await client.respondToQuestion({
+            sessionId: this.agentSessionId,
+            requestId,
+            answers: payload,
+            ...(answerMap ? { answerMap } : {}),
+            directory: this.config.cwd,
+          });
+        }
         this.emitToolFinished(requestId, JSON.stringify(cancelled ? { cancelled: true } : { answers }));
       }
     } finally {
@@ -746,8 +772,11 @@ export class OpenCodeRuntime {
     // 只同步主会话的标题；子会话（subagent/child）标题不进父会话侧栏。
     const eventSessionId = getOpenCodeEventSessionId(event);
     if (eventSessionId && this.agentSessionId && eventSessionId !== this.agentSessionId) return;
-    const properties = asRecord(asRecord(event)?.properties);
-    this.emitNativeSessionTitle(readString(asRecord(properties?.info)?.title));
+    const record = asRecord(event);
+    const data = asRecord(record?.data);
+    const properties = asRecord(record?.properties);
+    const title = readString(data?.title) ?? readString(asRecord(properties?.info)?.title);
+    this.emitNativeSessionTitle(title);
   }
 
   private emitNativeSessionTitle(title: unknown): void {
@@ -849,14 +878,15 @@ export class OpenCodeRuntime {
     if (type === 'server.heartbeat') {
       return;
     }
-    if (type === 'session.updated') {
-      // OpenCode 首条用户消息后由后台 title agent 生成标题并通过 session.updated
-      // 推送（含占位 → 生成值的替换）。在此提前消费，不走时间线投影。
+    if (type === 'session.updated' || type === 'session.renamed') {
+      // OpenCode 首条用户消息后由后台 title agent 生成标题并通过 session.renamed（2.x）
+      // 或 session.updated（1.x）推送。在此提前消费，不走时间线投影。
       this.syncNativeSessionTitle(event);
     }
     const eventLower = type.toLowerCase();
     const isCompactionCompletedEvent =
-      type === 'session.next.compaction.ended'
+      type === 'session.compaction.ended'
+      || type === 'session.next.compaction.ended'
       || type === 'session.compacted';
     if (DEBUG_OPENCODE_EVENTS) {
       const eventJson = (() => { try { return JSON.stringify(event).slice(0, 2000) } catch { return String(event).slice(0, 2000) } })();
@@ -907,6 +937,7 @@ export class OpenCodeRuntime {
         turnId: this.turnId,
         eventIdFactory: this.eventIdFactory,
         streamingParts: this.streamingParts,
+        toolNamesById: this.toolNamesById,
         nextSection: this.nextSection,
         idleStreamKind: this.idleStreamKind,
       });
@@ -928,7 +959,7 @@ export class OpenCodeRuntime {
       }
       return;
     }
-    if (type === 'question.asked') {
+    if (type === 'question.asked' || type === 'form.created') {
       this.handleQuestionEvent(event, eventSessionId, identity, payloadKey);
       if (identity) {
         this.rememberSeenEventId(identity);
@@ -966,10 +997,10 @@ export class OpenCodeRuntime {
       }
       return;
     }
-    if (type === 'session.idle' && this.childTaskToolIds.size > 0) {
+    if ((type === 'session.idle' || type === 'session.execution.succeeded') && this.childTaskToolIds.size > 0) {
       writeLog(
         '[opencode-task]',
-        `ignoring parent session.idle while child tasks are active count=${this.childTaskToolIds.size}`,
+        `ignoring parent ${type} while child tasks are active count=${this.childTaskToolIds.size}`,
       );
       return;
     }
@@ -996,12 +1027,16 @@ export class OpenCodeRuntime {
         this.compactionSummaryInFlight = true;
       }
     }
-    if (type === 'session.next.compaction.started') {
+    if (type === 'session.next.compaction.started' || type === 'session.compaction.started') {
       this.assistantMessageIdsBeforeCompaction.clear();
       for (const id of this.assistantMessageIds) {
         this.assistantMessageIdsBeforeCompaction.add(id);
       }
       this.compactionSummaryInFlight = true;
+    }
+    if (type === 'session.compaction.ended' || type === 'session.compaction.failed') {
+      this.compactionSummaryInFlight = false;
+      this.assistantMessageIdsBeforeCompaction.clear();
     }
     if (type === 'message.updated') {
       const properties = asRecord(asRecord(event)?.properties);
@@ -1032,7 +1067,7 @@ export class OpenCodeRuntime {
     } else if (payloadKey) {
       this.rememberSeenPayloadKey(payloadKey);
     }
-    if (type === 'session.idle' && this.pendingTaskToolCallIds.size > 0 && activeSessionId) {
+    if ((type === 'session.idle' || type === 'session.execution.succeeded') && this.pendingTaskToolCallIds.size > 0 && activeSessionId) {
       for (const taskId of this.pendingTaskToolCallIds) {
         this.emitToolFinished(taskId, '', activeSessionId);
       }
@@ -1059,6 +1094,7 @@ export class OpenCodeRuntime {
       turnId: this.turnId,
       eventIdFactory: this.eventIdFactory,
       streamingParts: this.streamingParts,
+      toolNamesById: this.toolNamesById,
       nextSection: this.nextSection,
       idleStreamKind: this.idleStreamKind,
     });
@@ -1110,10 +1146,16 @@ export class OpenCodeRuntime {
       if (pending && pending.sessionId === terminalSessionId) {
         writeLog('[opencode-task]', `handleSdkEvent RESOLVE_TURN type=${type}`);
         this.pendingTurnCompletion = undefined;
-        if (type === 'session.error') {
-          const properties = asRecord(asRecord(event)?.properties);
-          const errorData = properties?.error;
-          pending.reject(errorData instanceof Error ? errorData : new Error(errorData ? String(errorData) : 'Session error'));
+        if (type === 'session.error' || type === 'session.execution.failed') {
+          const record = asRecord(event);
+          const payload = asRecord(record?.data) ?? asRecord(record?.properties);
+          const errorData = payload?.error;
+          const errorMsg = errorData instanceof Error
+            ? errorData.message
+            : typeof errorData === 'object' && errorData !== null
+              ? readString((errorData as Record<string, unknown>).message) ?? JSON.stringify(errorData)
+              : errorData ? String(errorData) : 'Session error';
+          pending.reject(errorData instanceof Error ? errorData : new Error(errorMsg));
         } else {
           pending.resolve();
         }
@@ -1130,13 +1172,19 @@ export class OpenCodeRuntime {
     toolId: string | undefined,
     toolStatus: string | undefined,
   ): void {
-    if (type !== 'message.part.updated' || !toolId || (toolStatus !== 'pending' && toolStatus !== 'running')) {
+    const isToolRunningEvent =
+      (type === 'message.part.updated' && (toolStatus === 'pending' || toolStatus === 'running'))
+      || type === 'session.tool.called'
+      || type === 'session.tool.progress';
+    if (!isToolRunningEvent || !toolId) {
       return;
     }
-    const properties = asRecord(asRecord(event)?.properties);
+    const record = asRecord(event);
+    const data = asRecord(record?.data);
+    const properties = asRecord(record?.properties);
     const part = asRecord(properties?.part);
     const state = asRecord(part?.state);
-    const metadata = asRecord(state?.metadata);
+    const metadata = asRecord(data?.metadata) ?? asRecord(state?.metadata);
     const childSessionId =
       readString(metadata?.sessionId)
       ?? readString(metadata?.sessionID)
@@ -1267,6 +1315,7 @@ export class OpenCodeRuntime {
     this.turnId += 1;
     this.terminalSessionIds.clear();
     this.terminalToolIds.clear();
+    this.toolNamesById.clear();
     this.compactionBoundarySessionIds.clear();
     this.compactionSummaryMessageIds.clear();
     this.compactionSummaryInFlight = false;
@@ -1334,16 +1383,17 @@ export class OpenCodeRuntime {
   }
 
   private handlePermissionEvent(event: unknown, eventSessionId: string | undefined, nativeRequestIdentity: string | undefined, nativePayloadFingerprint: string | undefined): void {
-    const properties = asRecord(asRecord(event)?.properties);
-    const requestId = readString(properties?.id);
+    const record = asRecord(event);
+    const payload = asRecord(record?.data) ?? asRecord(record?.properties);
+    const requestId = readString(payload?.id);
     if (!requestId) {
       return;
     }
-    const permissionType = readString(properties?.type) ?? readString(properties?.permission) ?? 'unknown';
-    const description = readString(properties?.title) ?? permissionType;
-    const metadata = getOpenCodePermissionMetadata(properties);
-    const openCodeSessionId = eventSessionId ?? readString(properties?.sessionID);
-    const rawPermission = properties ?? event;
+    const permissionType = readString(payload?.action) ?? readString(payload?.type) ?? readString(payload?.permission) ?? 'unknown';
+    const description = readString(payload?.message) ?? readString(payload?.title) ?? permissionType;
+    const metadata = getOpenCodePermissionMetadata(payload);
+    const openCodeSessionId = eventSessionId ?? readString(payload?.sessionID);
+    const rawPermission = payload ?? event;
     const registration = this.permissions.upsert({
       requestId,
       openCodeSessionId,
@@ -1389,30 +1439,74 @@ export class OpenCodeRuntime {
   }
 
   private handleQuestionEvent(event: unknown, eventSessionId: string | undefined, nativeRequestIdentity: string | undefined, nativePayloadFingerprint: string | undefined): void {
-    const properties = asRecord(asRecord(event)?.properties);
-    const requestId = readString(properties?.id);
+    const record = asRecord(event);
+    const data = asRecord(record?.data);
+    const form = asRecord(data?.form);
+    const properties = asRecord(record?.properties);
+    const requestId = readString(form?.id) ?? readString(properties?.id);
     if (!requestId) {
       return;
     }
-    const questions = readArray(properties?.questions);
-    if (!questions || questions.length === 0) {
+    let normalizedQuestions: Array<{
+      question: string;
+      header?: string;
+      options: Array<{ label: string; description?: string }>;
+      multiSelect: boolean;
+    }> = [];
+    if (form) {
+      const formTitle = readString(form.title);
+      const rawFields = form.fields;
+      const entries: Array<[string, Record<string, unknown> | undefined]> = Array.isArray(rawFields)
+        ? rawFields.map((f, idx) => {
+            const fr = asRecord(f);
+            return [readString(fr?.id) ?? readString(fr?.name) ?? String(idx), fr];
+          })
+        : rawFields && typeof rawFields === 'object'
+          ? Object.entries(rawFields as Record<string, unknown>).map(([key, value]) => [key, asRecord(value)])
+          : [];
+      const fieldKeys: string[] = [];
+      for (const [key, fr] of entries) {
+        fieldKeys.push(key);
+        const opts = Array.isArray(fr?.options)
+          ? (fr.options as Array<Record<string, unknown>>).map((opt) => ({
+              label: String(opt.label ?? opt.value ?? ''),
+              ...(opt.description ? { description: String(opt.description) } : {}),
+            }))
+          : [];
+        normalizedQuestions.push({
+          question: readString(fr?.label) ?? readString(fr?.question) ?? readString(fr?.prompt) ?? formTitle ?? key,
+          header: readString(fr?.header) ?? formTitle,
+          options: opts,
+          multiSelect: fr?.multiple === true || readString(fr?.type) === 'multiselect',
+        });
+      }
+      if (fieldKeys.length > 0) {
+        this.pendingFormFieldKeys.set(requestId, fieldKeys);
+      }
+    } else {
+      const questions = readArray(properties?.questions);
+      if (!questions || questions.length === 0) {
+        return;
+      }
+      normalizedQuestions = questions.map((q: unknown) => {
+        const qr = asRecord(q);
+        const options = Array.isArray(qr?.options) ? (qr.options as Array<Record<string, unknown>>).map((opt) => ({
+          label: String(opt.label ?? ''),
+          ...(opt.description ? { description: String(opt.description) } : {}),
+        })) : [];
+        return {
+          question: readString(qr?.question) ?? '',
+          header: readString(qr?.header),
+          options,
+          multiSelect: qr?.multiple === true,
+        };
+      });
+    }
+    if (normalizedQuestions.length === 0) {
       return;
     }
     this.pendingQuestionIds.add(requestId);
-    const openCodeSessionId = eventSessionId ?? readString(properties?.sessionID);
-    const normalizedQuestions = questions.map((q: unknown) => {
-      const qr = asRecord(q);
-      const options = Array.isArray(qr?.options) ? (qr.options as Array<Record<string, unknown>>).map((opt) => ({
-        label: String(opt.label ?? ''),
-        ...(opt.description ? { description: String(opt.description) } : {}),
-      })) : [];
-      return {
-        question: readString(qr?.question) ?? '',
-        header: readString(qr?.header),
-        options,
-        multiSelect: qr?.multiple === true,
-      };
-    });
+    const openCodeSessionId = eventSessionId ?? readString(form?.sessionID) ?? readString(properties?.sessionID);
     this.emitToolStarted(requestId, 'request_user_input', { questions: normalizedQuestions }, openCodeSessionId);
     this.emitEvent({
       type: 'user_input_requested',
@@ -1702,13 +1796,16 @@ function isOpenCodeSteerRejection(error: unknown): boolean {
 
 function isChildTerminalEventType(type: string): boolean {
   return type === 'session.idle'
+    || type === 'session.execution.succeeded'
+    || type === 'session.execution.failed'
+    || type === 'session.execution.interrupted'
     || type === 'session.error'
     || type === 'session.interrupted'
     || type === 'session.aborted';
 }
 
 function isTerminalEventType(type: string): boolean {
-  return type === 'session.idle' || type === 'session.error' || type === 'session.interrupted' || type === 'session.aborted' || type === 'server.disconnected' || type === 'server.error' || type === 'disconnect' || type === 'connection.error';
+  return isTerminalOpenCodeEvent(type);
 }
 
 function readArray(value: unknown): unknown[] | undefined {
