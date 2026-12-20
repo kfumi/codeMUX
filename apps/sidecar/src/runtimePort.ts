@@ -1,6 +1,32 @@
 import type { AgentInputPayload } from './agentInputPayload.js';
-import type { OpenCodePermissionResponse } from './opencodePermissions.js';
-import type { EnsureSessionCommand, RuntimeFlavor, UpdatePermissionsCommand } from './types.js';
+import type { EnsureSessionCommand, RuntimeFlavor, SidecarCommand, UpdatePermissionsCommand } from './types.js';
+
+export type PermissionResponse =
+  | 'once'
+  | 'always'
+  | 'reject'
+  | { approved: boolean; always?: boolean };
+
+export type DeleteSessionCommand = Extract<SidecarCommand, { type: 'delete_session' }>;
+
+export function buildAgentSessionMappingEvent(
+  agentKind: RuntimeFlavor,
+  mapping: { sessionId: string; agentSessionId: string; runtimeGeneration: number },
+): {
+  type: 'agent_session_mapping';
+  app_session_id: string;
+  agent_kind: RuntimeFlavor;
+  agent_session_id: string;
+  runtime_generation: number;
+} {
+  return {
+    type: 'agent_session_mapping',
+    app_session_id: mapping.sessionId,
+    agent_kind: agentKind,
+    agent_session_id: mapping.agentSessionId,
+    runtime_generation: mapping.runtimeGeneration,
+  };
+}
 
 /**
  * sidecar 侧四家运行时的统一端口。
@@ -39,7 +65,7 @@ export type SidecarRuntime = {
   deleteSession?(agentSessionId: string): Promise<void>;
   interrupt(): Promise<void>;
   shutdown(): Promise<void>;
-  respondToPermission?(requestId: string, response: OpenCodePermissionResponse, sessionId: string): Promise<void>;
+  respondToPermission?(requestId: string, response: PermissionResponse, sessionId: string): Promise<void>;
   respondToQuestion?(requestId: string, answers: string[][]): Promise<void>;
   /**
    * 应答一个 `tool_response` 命令。问题类的 tool_use 由各 adapter 内部转成

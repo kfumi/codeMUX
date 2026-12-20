@@ -1,8 +1,6 @@
-export type OpenCodePermissionResponse =
-  | 'once'
-  | 'always'
-  | 'reject'
-  | { approved: boolean; always?: boolean };
+import type { PermissionResponse } from './runtimePort.js';
+
+export type OpenCodePermissionResponse = PermissionResponse;
 
 export type OpenCodeNativePermissionResponse = 'once' | 'always' | 'reject';
 

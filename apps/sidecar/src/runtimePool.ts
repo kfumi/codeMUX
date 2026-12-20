@@ -1,6 +1,6 @@
 import type { EnsureSessionCommand, RuntimeFlavor } from './types.js';
 import { getRuntimeFlavor } from './runtimeEvents.js';
-import type { SidecarRuntime } from './runtimePort.js';
+import { runtimeDisplayName, type DeleteSessionCommand, type SidecarRuntime } from './runtimePort.js';
 
 /**
  * 四家 runtime 的注册表。
@@ -9,8 +9,8 @@ import type { SidecarRuntime } from './runtimePort.js';
  * managed：opencode / pi 按会话 ensure 创建，可被 canReuse 复用、切换时重建。
  */
 export type RuntimeRegistration =
-  | { kind: 'singleton'; runtime: SidecarRuntime }
-  | { kind: 'managed'; create: (cmd: EnsureSessionCommand) => SidecarRuntime };
+  | { kind: 'singleton'; runtime: SidecarRuntime; deleteDetached?: (cmd: DeleteSessionCommand) => Promise<void> }
+  | { kind: 'managed'; create: (cmd: EnsureSessionCommand) => SidecarRuntime; deleteDetached?: (cmd: DeleteSessionCommand) => Promise<void> };
 
 export type RuntimeRegistrations = Record<RuntimeFlavor, RuntimeRegistration>;
 
@@ -92,6 +92,25 @@ export class SidecarRuntimePool {
       throw error;
     }
     this.managed = { flavor, runtime: nextRuntime };
+  }
+
+  async deleteSession(cmd: DeleteSessionCommand): Promise<void> {
+    const active = this.current();
+    if (active?.deleteSession) {
+      await active.deleteSession(cmd.agentSessionId);
+      return;
+    }
+    const targetFlavor = this.activeKind
+      ? this.flavor
+      : cmd.runtimeRef?.provider
+        ? getRuntimeFlavor(cmd.runtimeRef.provider)
+        : this.flavor;
+    const registration = this.registrations[targetFlavor];
+    if (registration.deleteDetached) {
+      await registration.deleteDetached(cmd);
+      return;
+    }
+    throw new Error(`${runtimeDisplayName(targetFlavor)} runtime does not support session deletion`);
   }
 
   async shutdown(): Promise<void> {

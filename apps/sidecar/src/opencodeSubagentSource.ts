@@ -35,10 +35,6 @@ export class OpenCodeSubagentSource {
   private readonly sessionToSubagent = new Map<string, string>();
   /** Child session id → projection state (streaming parts, message bookkeeping). */
   private readonly childStates = new Map<string, OpenCodeChildProjectionState>();
-  /** Subtask declarations not yet bound to a child session, by assistant messageID. */
-  private readonly unboundDeclarationsByMessageId = new Map<string, string>();
-  /** Bindings and matched declarations by assistant messageID, for late subtask parts. */
-  private readonly subagentsByMessageId = new Map<string, string>();
   /** OpenCode 2.x parent-side tool names & inputs keyed by tool call id. */
   private readonly parentToolNamesById = new Map<string, string>();
   private readonly parentToolInputsById = new Map<string, { messageId?: string; input: Record<string, unknown> }>();
@@ -153,8 +149,6 @@ export class OpenCodeSubagentSource {
     this.foldState = createEmptySubagentFoldState();
     this.sessionToSubagent.clear();
     this.childStates.clear();
-    this.unboundDeclarationsByMessageId.clear();
-    this.subagentsByMessageId.clear();
     this.parentToolNamesById.clear();
     this.parentToolInputsById.clear();
   }
@@ -163,37 +157,14 @@ export class OpenCodeSubagentSource {
     const existing = this.foldState.aliasToSubagent[binding.toolUseId];
     if (existing) {
       this.sessionToSubagent.set(binding.childSessionId, existing);
-      this.rememberBindingByMessageId(binding.messageId, existing);
       return [];
     }
 
-    // Match a subtask declaration from the same assistant message (its part id
-    // can differ from the tool part's callID across OpenCode versions).
-    const matched = binding.messageId ? this.unboundDeclarationsByMessageId.get(binding.messageId) : undefined;
-    if (matched && this.foldState.subagents[matched]) {
-      this.sessionToSubagent.set(binding.childSessionId, matched);
-      this.rememberBindingByMessageId(binding.messageId, matched);
-      return [{ kind: 'declared', taskId: matched, toolUseIds: [binding.toolUseId], isWorkflow: false, provider: 'opencode' }];
-    }
-
     this.sessionToSubagent.set(binding.childSessionId, binding.toolUseId);
-    this.rememberBindingByMessageId(binding.messageId, binding.toolUseId);
     if (binding.declaration) return [binding.declaration];
     // Task tool part without a subtask part: still declare so the card is
     // clickable, with whatever the tool input offers (possibly no fields).
     return [{ kind: 'declared', taskId: binding.toolUseId, toolUseIds: [binding.toolUseId], isWorkflow: false, provider: 'opencode' }];
-  }
-
-  private rememberBindingByMessageId(messageId: string | undefined, subagentId: string): void {
-    if (!messageId) return;
-    this.subagentsByMessageId.set(messageId, subagentId);
-    if (this.unboundDeclarationsByMessageId.get(messageId) === subagentId) {
-      this.unboundDeclarationsByMessageId.delete(messageId);
-    }
-  }
-
-  private boundChildSessionIds(): Set<string> {
-    return new Set(this.sessionToSubagent.values());
   }
 
   private childState(childSessionId: string): OpenCodeChildProjectionState {

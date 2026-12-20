@@ -88,6 +88,42 @@ describe('sidecar command dispatcher', () => {
     });
   });
 
+  it('rejects delete_session explicitly when the active runtime does not support deletion', async () => {
+    const emit = vi.fn();
+    const deleteDetachedOpenCodeSession = vi.fn().mockResolvedValue(undefined);
+    const claudeRuntime = { ...createRuntime(), deleteSession: undefined };
+    const dispatcher = createSidecarCommandDispatcher({
+      claudeRuntime,
+      codexRuntime: { ...createRuntime(), flavor: 'codex' as const },
+      createOpenCodeRuntime: () => ({ ...createRuntime(), flavor: 'opencode' as const }),
+      createPiRuntime: () => ({ ...createRuntime(), flavor: 'pi' as const }),
+      deleteDetachedOpenCodeSession,
+      emit,
+      exit: vi.fn(),
+    });
+
+    await dispatcher.dispatch({
+      type: 'delete_session',
+      sessionId: 'session-1',
+      agentSessionId: 'claude-session-1',
+      requestId: 'req-del-1',
+      runtimeRef: {
+        provider: 'claude_code',
+        runtimeRoot: 'D:\\runtimes',
+        runtimePath: 'D:\\runtimes\\claude',
+        runtimeVersion: '1.0.0',
+      },
+    });
+
+    expect(deleteDetachedOpenCodeSession).not.toHaveBeenCalled();
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'session_delete_result',
+      request_id: 'req-del-1',
+      session_id: 'session-1',
+      ok: false,
+    }));
+  });
+
   it('forks through the active Claude runtime and returns the provider session ID', async () => {
     const claude = createRuntime();
     const emit = vi.fn();

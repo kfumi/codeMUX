@@ -5,22 +5,10 @@ import type { PiApprovalMode } from './piExtension.js';
 import type { PiThinkingLevel } from './piEvents.js';
 import type { SidecarPermissionConfig } from './agentPermissions.js';
 import type { EnsureSessionCommand, PiSessionConfig, PiSessionMapping } from './types.js';
-import { normalizeToolResponseAnswers, type SidecarRuntime } from './runtimePort.js';
+import { buildAgentSessionMappingEvent, normalizeToolResponseAnswers, type SidecarRuntime } from './runtimePort.js';
 
-export function buildPiSessionMappingEvent(mapping: PiSessionMapping): {
-  type: 'agent_session_mapping';
-  app_session_id: string;
-  agent_kind: 'pi';
-  agent_session_id: string;
-  runtime_generation: number;
-} {
-  return {
-    type: 'agent_session_mapping',
-    app_session_id: mapping.sessionId,
-    agent_kind: 'pi',
-    agent_session_id: mapping.agentSessionId,
-    runtime_generation: mapping.runtimeGeneration,
-  };
+export function buildPiSessionMappingEvent(mapping: PiSessionMapping) {
+  return buildAgentSessionMappingEvent('pi', mapping);
 }
 
 function buildPiSessionConfig(cmd: EnsureSessionCommand): PiSessionConfig {

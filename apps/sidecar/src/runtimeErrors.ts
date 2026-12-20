@@ -18,3 +18,18 @@ export function isNativeResumeFailure(err: unknown): boolean {
     || message.includes('unable to resume')
     || message.includes('failed to resume');
 }
+
+/** 取消/中断产生的 Abort 错误判定（dispatcher 与各 runtime 共用）。 */
+export function isAbortError(error: unknown): boolean {
+  if (typeof DOMException !== 'undefined' && error instanceof DOMException && error.name === 'AbortError') {
+    return true;
+  }
+  const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  return (
+    message.includes('aborterror')
+    || message.includes('operation was aborted')
+    || message.includes('aborted')
+    || message.includes('cancelled')
+    || message.includes('canceled')
+  );
+}

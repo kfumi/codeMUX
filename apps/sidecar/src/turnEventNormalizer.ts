@@ -22,7 +22,7 @@ export type TurnSourceEvent =
    * 退回显示 provider（`claude`）。
    */
   | { kind: 'tool_started'; toolUseId: string; name: string; input: Record<string, unknown>; model?: string }
-  | { kind: 'tool_finished'; toolUseId: string; content: string; isError: boolean }
+  | { kind: 'tool_finished'; toolUseId: string; content: string; isError: boolean; changes?: unknown[] }
   | { kind: 'user_message'; content: string | Array<Record<string, unknown>> }
   | { kind: 'error'; subtype: string; message: string };
 
@@ -152,6 +152,7 @@ export class TurnEventNormalizer {
       return [this.withSequence({
         type: 'tool_finished', session_id: this.sessionId, tool_use_id: source.toolUseId, content: source.content,
         is_error: source.isError, event_id: this.eventIdFactory(), sequence: 0,
+        ...(source.changes?.length ? { changes: source.changes } : {}),
       })];
     }
     if (source.kind === 'user_message') {

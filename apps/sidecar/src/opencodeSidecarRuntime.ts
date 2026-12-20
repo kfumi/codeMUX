@@ -3,22 +3,10 @@ import { ensureWorkingDirectory } from './defaultWorkingDirectory.js';
 import { emit, syncStreamSessionContext } from './streamEventBatcher.js';
 import { OpenCodeRuntime } from './opencodeRuntime.js';
 import type { EnsureSessionCommand, OpenCodeSessionConfig, OpenCodeSessionMapping } from './types.js';
-import { normalizeToolResponseAnswers, type SidecarRuntime } from './runtimePort.js';
+import { buildAgentSessionMappingEvent, normalizeToolResponseAnswers, type SidecarRuntime } from './runtimePort.js';
 
-export function buildOpenCodeSessionMappingEvent(mapping: OpenCodeSessionMapping): {
-  type: 'agent_session_mapping';
-  app_session_id: string;
-  agent_kind: 'opencode';
-  agent_session_id: string;
-  runtime_generation: number;
-} {
-  return {
-    type: 'agent_session_mapping',
-    app_session_id: mapping.sessionId,
-    agent_kind: 'opencode',
-    agent_session_id: mapping.agentSessionId,
-    runtime_generation: mapping.runtimeGeneration,
-  };
+export function buildOpenCodeSessionMappingEvent(mapping: OpenCodeSessionMapping) {
+  return buildAgentSessionMappingEvent('opencode', mapping);
 }
 
 function buildOpenCodeSessionConfig(cmd: EnsureSessionCommand): OpenCodeSessionConfig {

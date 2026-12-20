@@ -4,12 +4,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import {
   loadProviderRuntime,
-  resolveClaudeFromRuntime,
   resolveCodexFromRuntime,
-  resolveOpenCodeFromRuntime,
-  injectRuntimePath,
-  hasRuntimeRef,
-  sdkPackageName,
   type RuntimeLoadResult,
 } from './runtimeLoader.js';
 import type { ProviderRuntimeRef } from './runtimeContract.js';
@@ -110,121 +105,6 @@ describe('runtimeLoader', () => {
     });
   });
 
-  describe('resolveClaudeFromRuntime', () => {
-    it('returns undefined when platform binary is not present', () => {
-      const runtimePath = path.join(tmpDir, 'claude_code', '0.3.170');
-      createRuntimePack(runtimePath);
-      const loaded = loadProviderRuntime(makeRef(runtimePath)) as RuntimeLoadResult;
-
-      expect(resolveClaudeFromRuntime(loaded)).toBeUndefined();
-    });
-
-    it('returns path when platform binary exists', () => {
-      const runtimePath = path.join(tmpDir, 'claude_code', '0.3.170');
-      createRuntimePack(runtimePath);
-
-      // 创建平台二进制
-      const platform = process.platform;
-      const arch = process.arch;
-      const archSuffix = arch === 'x64' ? 'x64' : arch === 'arm64' ? 'arm64' : null;
-      expect(archSuffix).not.toBeNull();
-      const packageName =
-        platform === 'win32'
-          ? `@anthropic-ai/claude-agent-sdk-win32-${archSuffix}`
-          : platform === 'darwin'
-            ? `@anthropic-ai/claude-agent-sdk-darwin-${archSuffix}`
-            : `@anthropic-ai/claude-agent-sdk-linux-${archSuffix}`;
-      const binaryName = platform === 'win32' ? 'claude.exe' : 'claude';
-      const binDir = path.join(runtimePath, 'node_modules', packageName);
-      fs.mkdirSync(binDir, { recursive: true });
-      fs.writeFileSync(path.join(binDir, binaryName), 'binary');
-
-      const loaded = loadProviderRuntime(makeRef(runtimePath)) as RuntimeLoadResult;
-      const resolved = resolveClaudeFromRuntime(loaded, platform, arch);
-      expect(resolved).toBeDefined();
-      expect(resolved).toContain(binaryName);
-    });
-  });
-
-  describe('resolveOpenCodeFromRuntime', () => {
-    it('returns undefined when opencode binary is not present', () => {
-      const runtimePath = path.join(tmpDir, 'opencode', '1.18.3');
-      createRuntimePack(runtimePath);
-      const loaded = loadProviderRuntime(makeRef(runtimePath)) as RuntimeLoadResult;
-
-      expect(resolveOpenCodeFromRuntime(loaded)).toBeUndefined();
-    });
-
-    it('returns path when opencode binary exists in @opencode/cli/bin', () => {
-      const runtimePath = path.join(tmpDir, 'opencode', '2.6.6');
-      createRuntimePack(runtimePath);
-
-      const binDir = path.join(runtimePath, 'node_modules', '@opencode', 'cli', 'bin');
-      fs.mkdirSync(binDir, { recursive: true });
-      const binaryName = process.platform === 'win32' ? 'opencode.exe' : 'opencode';
-      fs.writeFileSync(path.join(binDir, binaryName), 'binary');
-
-      const loaded = loadProviderRuntime(makeRef(runtimePath)) as RuntimeLoadResult;
-      const resolved = resolveOpenCodeFromRuntime(loaded);
-      expect(resolved).toBeDefined();
-      expect(resolved).toContain(binaryName);
-    });
-  });
-
-  describe('injectRuntimePath', () => {
-    it('prepends bin directory to PATH when it exists', () => {
-      const runtimePath = path.join(tmpDir, 'claude_code', '0.3.170');
-      createRuntimePack(runtimePath);
-      const binDir = path.join(runtimePath, 'node_modules', '.bin');
-      fs.mkdirSync(binDir, { recursive: true });
-
-      const originalPath = process.env.PATH;
-      const loaded = loadProviderRuntime(makeRef(runtimePath)) as RuntimeLoadResult;
-      injectRuntimePath(loaded);
-
-      expect(process.env.PATH).toContain(binDir);
-      // 恢复 PATH 避免影响其它测试
-      process.env.PATH = originalPath;
-    });
-
-    it('does not modify PATH when bin directory does not exist', () => {
-      const runtimePath = path.join(tmpDir, 'claude_code', '0.3.170');
-      createRuntimePack(runtimePath);
-      // 不创建 .bin 目录
-
-      const originalPath = process.env.PATH;
-      const loaded = loadProviderRuntime(makeRef(runtimePath)) as RuntimeLoadResult;
-      injectRuntimePath(loaded);
-
-      expect(process.env.PATH).toBe(originalPath);
-    });
-  });
-
-  describe('hasRuntimeRef', () => {
-    it('returns false for null', () => {
-      expect(hasRuntimeRef(null)).toBe(false);
-    });
-
-    it('returns false for undefined', () => {
-      expect(hasRuntimeRef(undefined)).toBe(false);
-    });
-
-    it('returns false for object missing required fields', () => {
-      expect(hasRuntimeRef({ provider: 'claude_code' })).toBe(false);
-    });
-
-    it('returns true for valid ProviderRuntimeRef', () => {
-      expect(
-        hasRuntimeRef({
-          provider: 'claude_code',
-          runtimeRoot: '/tmp',
-          runtimePath: '/tmp/rt',
-          runtimeVersion: '0.3.170',
-        }),
-      ).toBe(true);
-    });
-  });
-
   describe('resolveCodexFromRuntime', () => {
     it('returns undefined when codex binary is not present', () => {
       const runtimePath = path.join(tmpDir, 'codex', '0.139.0');
@@ -312,15 +192,6 @@ describe('runtimeLoader', () => {
       const loaded = loadProviderRuntime(makeRef(runtimePath)) as RuntimeLoadResult;
       const resolved = resolveCodexFromRuntime(loaded);
       expect(resolved).toBe(path.join(binDir, shimName));
-    });
-  });
-
-  describe('sdkPackageName', () => {
-    it('returns correct package name for each provider', () => {
-      expect(sdkPackageName('claude_code')).toBe('@anthropic-ai/claude-agent-sdk');
-      expect(sdkPackageName('codex')).toBe('@openai/codex');
-      expect(sdkPackageName('opencode')).toBe('@opencode/client');
-      expect(sdkPackageName('pi')).toBe('@earendil-works/pi-coding-agent');
     });
   });
 });

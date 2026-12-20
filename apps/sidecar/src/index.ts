@@ -8,10 +8,9 @@ import { setClaudeDebugLogging } from './claudeDebugLog.js';
 import { CodexAppServerRuntime } from './codexAppServerRuntime.js';
 import { createOpenCodeSidecarRuntime } from './opencodeSidecarRuntime.js';
 import { createPiSidecarRuntime } from './piSidecarRuntime.js';
-import { runtimeDisplayName, type SidecarRuntime } from './runtimePort.js';
+import { runtimeDisplayName, type DeleteSessionCommand, type PermissionResponse, type SidecarRuntime } from './runtimePort.js';
 import { SidecarRuntimePool } from './runtimePool.js';
-import { isNativeResumeFailure } from './runtimeErrors.js';
-import type { OpenCodePermissionResponse } from './opencodePermissions.js';
+import { isAbortError, isNativeResumeFailure } from './runtimeErrors.js';
 import { deleteOpenCodeSessionWithOfficialSdk } from './opencodeSdk.js';
 import { enrichAttachments } from './attachmentEnrichment/index.js';
 import { isSteerUnavailableError, SteerUnavailableError } from './steer.js';
@@ -86,6 +85,7 @@ type SidecarCommandDispatcherOptions = {
   codexRuntime: SidecarRuntime;
   createOpenCodeRuntime: (cmd: EnsureSessionCommand) => SidecarRuntime;
   createPiRuntime: (cmd: EnsureSessionCommand) => SidecarRuntime;
+  deleteDetachedOpenCodeSession?: (cmd: DeleteSessionCommand) => Promise<void>;
   emit: (event: unknown) => void;
   exit: (code: number) => void;
 };
@@ -99,7 +99,13 @@ export function createSidecarCommandDispatcher(options: SidecarCommandDispatcher
   const runtimes = new SidecarRuntimePool({
     claude: { kind: 'singleton', runtime: options.claudeRuntime },
     codex: { kind: 'singleton', runtime: options.codexRuntime },
-    opencode: { kind: 'managed', create: options.createOpenCodeRuntime },
+    opencode: {
+      kind: 'managed',
+      create: options.createOpenCodeRuntime,
+      ...(options.deleteDetachedOpenCodeSession
+        ? { deleteDetached: options.deleteDetachedOpenCodeSession }
+        : {}),
+    },
     pi: { kind: 'managed', create: options.createPiRuntime },
   });
 
@@ -119,11 +125,6 @@ export function createSidecarCommandDispatcher(options: SidecarCommandDispatcher
     if (sessionId) {
       options.emit({ type: 'error', session_id: sessionId, subtype: 'failed', error: String(error) });
     }
-  };
-
-  const isAbortError = (error: unknown): boolean => {
-    const message = String(error).toLowerCase();
-    return message.includes('abort') || message.includes('the operation was aborted');
   };
 
   const ensureSession = async (cmd: EnsureSessionCommand): Promise<void> => {
@@ -390,15 +391,7 @@ export function createSidecarCommandDispatcher(options: SidecarCommandDispatcher
         return;
       case 'delete_session': {
         try {
-          const current = selectedRuntime();
-          if (current?.deleteSession) {
-            await current.deleteSession(cmd.agentSessionId);
-          } else {
-            if (!cmd.runtimeRef) {
-              throw new Error('OpenCode Runtime is required before deleting a session');
-            }
-            await deleteOpenCodeSessionWithOfficialSdk({ cwd: cmd.cwd, sessionId: cmd.agentSessionId, runtimeRef: cmd.runtimeRef });
-          }
+          await runtimes.deleteSession(cmd);
           options.emit({
             type: 'session_delete_result',
             request_id: cmd.requestId,
@@ -450,7 +443,7 @@ export function createSidecarCommandDispatcher(options: SidecarCommandDispatcher
         const responseKey = `${cmd.sessionId}:${cmd.requestId}`;
         if (runtimePendingResponses.has(responseKey)) return;
         const responseTask = Promise.resolve()
-          .then(() => current.respondToPermission!(cmd.requestId, cmd.response as OpenCodePermissionResponse, cmd.sessionId))
+          .then(() => current.respondToPermission!(cmd.requestId, cmd.response as PermissionResponse, cmd.sessionId))
           .catch((error) => {
             emitError(error);
           })
@@ -509,6 +502,16 @@ async function main(): Promise<void> {
     codexRuntime,
     createOpenCodeRuntime: createOpenCodeSidecarRuntime,
     createPiRuntime: createPiSidecarRuntime,
+    deleteDetachedOpenCodeSession: async (cmd) => {
+      if (!cmd.runtimeRef) {
+        throw new Error('OpenCode Runtime is required before deleting a session');
+      }
+      await deleteOpenCodeSessionWithOfficialSdk({
+        cwd: cmd.cwd,
+        sessionId: cmd.agentSessionId,
+        runtimeRef: cmd.runtimeRef,
+      });
+    },
     emit,
     exit: (code) => process.exit(code),
   });

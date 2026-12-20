@@ -1774,7 +1774,7 @@ describe('OpenCodeRuntime', () => {
     await runtime.shutdown();
   });
 
-  it('emits session_summary from write tool events at turn completion', async () => {
+  it('emits file_snapshot and normalized write tool events without sidecar session_summary (owned by daemon)', async () => {
     const { port, client } = createPort();
     const emitted: unknown[] = [];
     let onEvent!: (event: unknown) => void;
@@ -1821,18 +1821,11 @@ describe('OpenCodeRuntime', () => {
     onEvent({ type: 'session.execution.succeeded', data: { sessionID: 'opencode-new' } });
     await send;
 
-    const summaryIndex = emitted.findIndex((event) => (event as { type?: string; subtype?: string }).subtype === 'session_summary');
-    const turnFinishedIndex = emitted.findIndex((event) => (event as { type?: string }).type === 'turn_finished');
-    expect(summaryIndex).toBeGreaterThanOrEqual(0);
-    expect(turnFinishedIndex).toBeGreaterThan(summaryIndex);
-    expect(emitted[summaryIndex]).toMatchObject({
-      type: 'system_event',
-      subtype: 'session_summary',
-      diffs: [expect.objectContaining({
-        file: 'D:/project/demo/query.sql',
-        additions: 1,
-      })],
-    });
+    expect(emitted.some((event) => (event as { subtype?: string }).subtype === 'session_summary')).toBe(false);
+    expect(emitted.some((event) => (event as { type?: string }).type === 'file_snapshot')).toBe(true);
+    expect(emitted.some((event) => (event as { type?: string }).type === 'tool_started')).toBe(true);
+    expect(emitted.some((event) => (event as { type?: string }).type === 'tool_finished')).toBe(true);
+    expect(emitted.some((event) => (event as { type?: string }).type === 'turn_finished')).toBe(true);
 
     await runtime.shutdown();
   });

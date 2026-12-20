@@ -35,8 +35,6 @@ export interface OpenCodeEventContext extends RuntimeEventContext {
   terminalSessionIds?: ReadonlySet<string>;
   terminalToolIds?: ReadonlySet<string>;
   compactionBoundarySessionIds?: Set<string>;
-  /** Assistant messages that carry OpenCode compaction summaries (must not render). */
-  compactionSummaryMessageIds?: ReadonlySet<string>;
   /** While OpenCode generates a compaction summary, suppress new assistant stream output. */
   compactionSummaryInFlight?: boolean;
   /** Assistant message ids that existed before compaction started. */
@@ -672,7 +670,6 @@ function shouldSuppressCompactionSummaryStream(
   messageId: string | undefined,
 ): boolean {
   if (!messageId) return false;
-  if (context.compactionSummaryMessageIds?.has(messageId)) return true;
   if (
     context.compactionSummaryInFlight
     && context.assistantMessageIdsBeforeCompaction

@@ -136,7 +136,7 @@ describe('SessionRuntime turn artifact summary (claude live path)', () => {
     vi.restoreAllMocks();
   });
 
-  it('emits session_summary before turn_finished when a turn edits a file', async () => {
+  it('emits normalized edit tool events without sidecar-side session_summary (owned by daemon)', async () => {
     await runtime.sendInput('edit the file');
     await flush();
 
@@ -173,18 +173,9 @@ describe('SessionRuntime turn artifact summary (claude live path)', () => {
     query.pushMessage({ type: 'result', subtype: 'success', is_error: false, result: 'done' });
     await flush();
 
-    const summaryIndex = harness.emitted.findIndex(
-      (event) => event.type === 'system_event' && event.subtype === 'session_summary',
-    );
-    const turnFinishedIndex = harness.emitted.findIndex((event) => event.type === 'turn_finished');
-    expect(summaryIndex, 'an edit turn must emit a session_summary').toBeGreaterThanOrEqual(0);
-    expect(turnFinishedIndex).toBeGreaterThanOrEqual(0);
-    expect(summaryIndex).toBeLessThan(turnFinishedIndex);
-
-    const summary = harness.emitted[summaryIndex] as { diffs?: Array<Record<string, unknown>> };
-    expect(summary.diffs).toHaveLength(1);
-    expect(summary.diffs?.[0]?.file).toBe('D:/tmp/demo/src/app.ts');
-    expect(summary.diffs?.[0]?.additions).toBe(1);
-    expect(summary.diffs?.[0]?.deletions).toBe(1);
+    expect(harness.emitted.some((event) => event.type === 'system_event' && event.subtype === 'session_summary')).toBe(false);
+    expect(harness.emitted.some((event) => event.type === 'tool_started' && event.tool_use_id === 'toolu_edit_1')).toBe(true);
+    expect(harness.emitted.some((event) => event.type === 'tool_finished' && event.tool_use_id === 'toolu_edit_1')).toBe(true);
+    expect(harness.emitted.some((event) => event.type === 'turn_finished')).toBe(true);
   });
 });

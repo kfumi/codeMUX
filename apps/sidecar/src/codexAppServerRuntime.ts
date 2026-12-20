@@ -37,7 +37,6 @@ import {
   type CodexTurnSourceEvent,
   type CodexTurnUsage,
 } from './codexTurnEventNormalizer.js';
-import { TurnArtifactAggregator } from './turnArtifactSummary.js';
 import { emit } from './streamEventBatcher.js';
 import { buildSessionTitleEvent } from './sessionTitleEvent.js';
 import { ensureWorkingDirectory } from './defaultWorkingDirectory.js';
@@ -200,7 +199,6 @@ type ActiveTurnState = {
   lastAssistantText: string;
   /** Issue 07: authoritative plan text from a completed `plan` item, if any. */
   planText: string;
-  artifactAggregator: TurnArtifactAggregator;
   settle: (outcome: CodexTurnOutcome) => void;
   settled: boolean;
   cleanedUp: boolean;
@@ -583,7 +581,6 @@ export class CodexAppServerRuntime implements SidecarRuntime {
       startedAt,
       turnId: null,
       normalizer: new CodexTurnEventNormalizer(sessionId),
-      artifactAggregator: new TurnArtifactAggregator(config.cwd),
       usage: null,
       idleGuard: createTurnIdleGuard({
         idleTimeoutMs: this.timeouts.idle_timeout_ms,
@@ -744,7 +741,6 @@ export class CodexAppServerRuntime implements SidecarRuntime {
       startedAt,
       turnId: null,
       normalizer: new CodexTurnEventNormalizer(sessionId),
-      artifactAggregator: new TurnArtifactAggregator(config.cwd),
       usage: null,
       idleGuard: createTurnIdleGuard({
         idleTimeoutMs: this.timeouts.idle_timeout_ms,
@@ -1328,14 +1324,15 @@ export class CodexAppServerRuntime implements SidecarRuntime {
     }
     const result = buildCodexToolResultContent(item);
     if (result !== null) {
-      if (item.type === 'file_change' && !isCodexToolResultError(item) && item.changes?.length) {
-        turn.artifactAggregator.recordApplyPatchCompletion(item.id, item.changes);
-      }
+      const changes = item.type === 'file_change' && !isCodexToolResultError(item) && item.changes?.length
+        ? item.changes
+        : undefined;
       this.emitTurnEvent(turn, {
         kind: 'tool_finished',
         toolUseId: item.id,
         content: result,
         isError: isCodexToolResultError(item),
+        ...(changes ? { changes } : {}),
       });
     }
   }
@@ -1369,18 +1366,11 @@ export class CodexAppServerRuntime implements SidecarRuntime {
 
   private emitTurnEvent(turn: ActiveTurnState, source: CodexTurnSourceEvent): void {
     for (const event of turn.normalizer.accept(source)) {
-      turn.artifactAggregator.observe(event as Record<string, unknown>);
       this.emitEvent(event);
     }
   }
 
   private emitTurnOutcome(turn: ActiveTurnState, outcome: CodexTurnOutcome): void {
-    // 产物汇总按「轮」累积：一个 send 之内可有多次 turn 收尾（续跑轮），
-    // 只发射累计、不清空——aggregator 随下一次 runInput 新建，即新的一轮。
-    const summary = turn.artifactAggregator.flushSummary(turn.sessionId);
-    if (summary) {
-      this.emitEvent(summary);
-    }
     for (const event of turn.normalizer.finish(outcome)) {
       this.emitEvent(event);
     }

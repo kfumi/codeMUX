@@ -23,73 +23,14 @@ export function isOpenCodeTaskToolName(name: string): boolean {
   return normalized === 'task' || normalized === 'agent';
 }
 
-export type OpenCodeSubagentDeclaration = Extract<SubagentObservation, { kind: 'declared' }>;
-
-/** Declaration observation from a parent-side `subtask` part. */
-export function observeOpenCodeSubtaskPart(part: Record<string, unknown>): OpenCodeSubagentDeclaration | undefined {
-  const id = readString(part.callID) ?? readString(part.id);
-  if (!id) return undefined;
-  const agent = readString(part.agent) ?? readString(part.subagent_type);
-  const description = readString(part.description);
-  const prompt = readString(part.prompt);
-  if (!agent && !description && !prompt) return undefined;
-  return {
-    kind: 'declared',
-    taskId: id,
-    toolUseIds: [id],
-    ...(agent ? { title: agent } : {}),
-    ...(description ? { description } : {}),
-    ...(prompt ? { prompt } : {}),
-    isWorkflow: false,
-    provider: 'opencode',
-  };
-}
-
 export type OpenCodeTaskToolBinding = {
   toolUseId: string;
   childSessionId: string;
-  /** Assistant message the tool part belongs to; matches subtask declarations. */
+  /** Assistant message the tool part belongs to. */
   messageId?: string;
   /** Fallback declaration from the tool input when no prior declaration exists. */
-  declaration?: OpenCodeSubagentDeclaration;
+  declaration?: Extract<SubagentObservation, { kind: 'declared' }>;
 };
-
-/**
- * Binding signal from a parent-side Task tool part: the part's
- * `state.metadata.sessionId` names the child session running the task.
- */
-export function observeOpenCodeTaskToolPart(part: Record<string, unknown>): OpenCodeTaskToolBinding | undefined {
-  const toolUseId = readString(part.callID) ?? readString(part.id);
-  const state = asRecord(part.state);
-  const metadata = asRecord(state?.metadata);
-  const childSessionId = readString(metadata?.sessionId)
-    ?? readString(metadata?.sessionID)
-    ?? readString(metadata?.session_id);
-  if (!toolUseId || !childSessionId) return undefined;
-
-  const input = asRecord(state?.input) ?? {};
-  const title = readString(input.subagent_type) ?? readString(input.agent) ?? readString(part.agent);
-  const description = readString(input.description);
-  const prompt = readString(input.prompt);
-  const declaration: SubagentObservation | undefined = title || description || prompt
-    ? {
-        kind: 'declared',
-        taskId: toolUseId,
-        toolUseIds: [toolUseId],
-        ...(title ? { title } : {}),
-        ...(description ? { description } : {}),
-        ...(prompt ? { prompt } : {}),
-        isWorkflow: false,
-        provider: 'opencode',
-      }
-    : undefined;
-  return {
-    toolUseId,
-    childSessionId,
-    ...(readString(part.messageID) ? { messageId: readString(part.messageID) } : {}),
-    ...(declaration ? { declaration } : {}),
-  };
-}
 
 /**
  * Per-child projection state. Each child session streams like a parent turn,
@@ -104,9 +45,6 @@ export type OpenCodeChildProjectionState = {
   assistantMessageIds: Set<string>;
   /** Assistant message id → provider `model.id`, recorded from `session.step.started`. */
   assistantMessageModels: Map<string, string>;
-  compactionSummaryMessageIds: Set<string>;
-  assistantMessageIdsBeforeCompaction: Set<string>;
-  compactionSummaryInFlight: boolean;
 };
 
 export function createOpenCodeChildProjectionState(): OpenCodeChildProjectionState {
@@ -116,9 +54,6 @@ export function createOpenCodeChildProjectionState(): OpenCodeChildProjectionSta
     userMessageIds: new Set(),
     assistantMessageIds: new Set(),
     assistantMessageModels: new Map(),
-    compactionSummaryMessageIds: new Set(),
-    assistantMessageIdsBeforeCompaction: new Set(),
-    compactionSummaryInFlight: false,
   };
 }
 
@@ -148,11 +83,6 @@ export function projectOpenCodeChildEvent(
     toolNamesById: childState.toolNamesById,
     userMessageIds: childState.userMessageIds,
     assistantMessageIds: childState.assistantMessageIds,
-    compactionSummaryMessageIds: childState.compactionSummaryMessageIds,
-    compactionSummaryInFlight: childState.compactionSummaryInFlight,
-    assistantMessageIdsBeforeCompaction: childState.compactionSummaryInFlight
-      ? childState.assistantMessageIdsBeforeCompaction
-      : undefined,
   };
   const projected = toCodeMuxEvent(event, context);
   // `message.updated` carries the assistant message's provider model and the
@@ -259,12 +189,8 @@ export function mapOpenCodeChildTerminalStatus(type: string): 'completed' | 'fai
 }
 
 function readAssistantMessageModel(event: unknown, childState: OpenCodeChildProjectionState): string | undefined {
-  const record = asRecord(event);
-  const data = asRecord(record?.data);
-  const properties = asRecord(record?.properties);
-  const messageId = readString(data?.assistantMessageID)
-    ?? readString(asRecord(properties?.part)?.messageID)
-    ?? readString(properties?.messageID);
+  const data = asRecord(asRecord(event)?.data);
+  const messageId = readString(data?.assistantMessageID);
   return messageId ? childState.assistantMessageModels.get(messageId) : undefined;
 }
 

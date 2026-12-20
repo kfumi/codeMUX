@@ -30,7 +30,6 @@ import { mapClaudeMcpServers } from './claudeMcpServers.js';
 import { projectClaudeToolEvents, toClaudeAssistantMessageEvent } from './claudeToolEvents.js';
 import { toClaudeTurnOutcome } from './claudeTurnOutcome.js';
 import { TurnEventNormalizer, type TurnOutcome, type TurnSourceEvent } from './turnEventNormalizer.js';
-import { TurnArtifactAggregator } from './turnArtifactSummary.js';
 import { emit, resetStreamEventSequences, syncStreamSessionContext } from './streamEventBatcher.js';
 import { buildSessionTitleEvent, extractClaudeSessionTitle } from './sessionTitleEvent.js';
 import { assertWorkingDirectory, ensureWorkingDirectory } from './defaultWorkingDirectory.js';
@@ -331,7 +330,6 @@ export class SessionRuntime implements SidecarRuntime {
   private turnManualCompact = false;
   private compactingPlaceholderShown = false;
   private turnEventNormalizer: TurnEventNormalizer | null = null;
-  private turnArtifactAggregator: TurnArtifactAggregator | null = null;
   /**
    * Async-agent continuation turns: task notifications can wake the model
    * after the parent result, streaming an extra turn while `turnActive` is
@@ -499,7 +497,6 @@ export class SessionRuntime implements SidecarRuntime {
       // its boundary lands in the timeline before the new prompt's content.
       this.finishPendingContinuation('new_prompt', 'completed');
       this.turnEventNormalizer = new TurnEventNormalizer(this.config.sessionId ?? '');
-      this.turnArtifactAggregator = new TurnArtifactAggregator(this.config.cwd);
       this.armTurnCompaction(prompt, inputPayload);
       writeLog('[claude-task]', `sendInput START (stream reuse) model=${this.config.model ?? 'default'} prompt_preview=${prompt.slice(0, 120)}`);
       if (this.promptStream.push(prompt, inputPayload)) {
@@ -520,7 +517,6 @@ export class SessionRuntime implements SidecarRuntime {
     this.generation += 1;
     this.finishPendingContinuation('new_prompt', 'completed');
     this.turnEventNormalizer = new TurnEventNormalizer(this.config.sessionId ?? '');
-    this.turnArtifactAggregator = new TurnArtifactAggregator(this.config.cwd);
     this.armTurnCompaction(prompt, inputPayload);
 
     writeLog('[claude-task]', `sendInput START model=${this.config.model ?? 'default'} prompt_preview=${prompt.slice(0, 120)}`);
@@ -1258,23 +1254,9 @@ export class SessionRuntime implements SidecarRuntime {
                     is_new: false,
                     tool_use_id: toolUseID || '',
                   });
-                  this.turnArtifactAggregator?.observe({
-                    type: 'file_snapshot',
-                    file_path: absolutePath,
-                    original_content: original,
-                    is_new: false,
-                    tool_use_id: toolUseID || '',
-                  });
                 } catch {
                   const absolutePath = path.isAbsolute(filePath) ? filePath : path.join(config.cwd, filePath);
                   emit({
-                    type: 'file_snapshot',
-                    file_path: absolutePath,
-                    original_content: '',
-                    is_new: true,
-                    tool_use_id: toolUseID || '',
-                  });
-                  this.turnArtifactAggregator?.observe({
                     type: 'file_snapshot',
                     file_path: absolutePath,
                     original_content: '',
@@ -2044,8 +2026,8 @@ export class SessionRuntime implements SidecarRuntime {
     }
   }
 
-  private trackArtifactWireEvent(event: Record<string, unknown>): void {
-    this.turnArtifactAggregator?.observe(event);
+  private trackArtifactWireEvent(_event: Record<string, unknown>): void {
+    // Live session_summary aggregation is owned by the Rust daemon timeline.
   }
 
   private emitClaudeInteractionTimeout(toolUseId: string): void {
@@ -2072,13 +2054,6 @@ export class SessionRuntime implements SidecarRuntime {
   }
 
   private emitTurnOutcome(outcome: TurnOutcome, flags?: { synthetic?: boolean }): void {
-    const sessionId = this.config?.sessionId ?? '';
-    // 产物汇总按「轮」累积：一轮（一条 User Message）内可有多次内部 turn 收尾，
-    // 这里只发射当前累计、不清空——清空发生在下一次 sendInput 新建 aggregator 时。
-    const summary = this.turnArtifactAggregator?.flushSummary(sessionId);
-    if (summary) {
-      emit(summary);
-    }
     for (const event of (this.turnEventNormalizer ?? this.continuationNormalizer)?.finish(outcome, flags) ?? []) {
       emit(event);
     }

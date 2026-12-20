@@ -33,7 +33,8 @@ import {
 import { DEBUG_OPENCODE_EVENTS, setLogCtx, writeLog } from './writeLog.js';
 import { resolveTurnTimeouts, type ResolvedTurnTimeouts } from './turnTimeouts.js';
 import { createTurnIdleGuard, type TurnIdleGuard } from './turnIdleGuard.js';
-import { resolveMutationKind, TurnArtifactAggregator } from './turnArtifactSummary.js';
+import { resolveMutationKind } from './mutationTools.js';
+import { isAbortError } from './runtimeErrors.js';
 import { isSteerBlockedPrompt, SteerUnavailableError } from './steer.js';
 import { buildSessionTitleEvent, isOpenCodePlaceholderTitle } from './sessionTitleEvent.js';
 import fs from 'node:fs';
@@ -86,7 +87,6 @@ export class OpenCodeRuntime {
   private readonly terminalSessionIds = new Set<string>();
   private readonly terminalToolIds = new Set<string>();
   private readonly compactionBoundarySessionIds = new Set<string>();
-  private readonly compactionSummaryMessageIds = new Set<string>();
   private compactionSummaryInFlight = false;
   private readonly assistantMessageIdsBeforeCompaction = new Set<string>();
   /** Tool call ids currently in the `running` state. Drives the idle guard: while any tool is running, the guard is suspended so long-running tool execution (e.g. builds, installs) is not mistaken for a hang. The tool layer is authoritative for its own timeouts. */
@@ -118,7 +118,6 @@ export class OpenCodeRuntime {
    * 已知相同时跳过可以省掉这一整段。
    */
   private nativeAgent: string | undefined;
-  private readonly turnArtifactAggregator: TurnArtifactAggregator;
   /** 最近一次已上报的原生标题（变化才上报；占位标题不参与）。 */
   private lastEmittedNativeTitle: string | null = null;
 
@@ -150,7 +149,6 @@ export class OpenCodeRuntime {
     }
     this.agentSessionId = config.agentSessionId;
     this.subagents = new OpenCodeSubagentSource(this.eventIdFactory);
-    this.turnArtifactAggregator = new TurnArtifactAggregator(config.cwd);
   }
 
   /**
@@ -220,9 +218,6 @@ export class OpenCodeRuntime {
       await this.compactSession();
       return;
     }
-    // 新的一轮（一条 User Message）：产物基线从这里重置。steer 与手动 compact
-    // 不经过这里，产物在轮内继续累积。
-    this.turnArtifactAggregator.reset();
     this.beginTurnEventState();
     setLogCtx({ sessionId: this.config.sessionId });
     writeLog('[opencode-task]', `sendInput START model=${this.config.provider}/${this.config.model} prompt_preview=${normalizedPrompt.slice(0, 120)}`);
@@ -769,10 +764,8 @@ export class OpenCodeRuntime {
     // 只同步主会话的标题；子会话（subagent/child）标题不进父会话侧栏。
     const eventSessionId = getOpenCodeEventSessionId(event);
     if (eventSessionId && this.agentSessionId && eventSessionId !== this.agentSessionId) return;
-    const record = asRecord(event);
-    const data = asRecord(record?.data);
-    const properties = asRecord(record?.properties);
-    const title = readString(data?.title) ?? readString(asRecord(properties?.info)?.title);
+    const data = asRecord(asRecord(event)?.data);
+    const title = readString(data?.title);
     this.emitNativeSessionTitle(title);
   }
 
@@ -866,8 +859,8 @@ export class OpenCodeRuntime {
   private handleSdkEvent(event: unknown): void {
     const eventSessionId = getOpenCodeEventSessionId(event);
     const activeSessionId = this.agentSessionId;
-    const eventProperties = (event as { properties?: Record<string, unknown> })?.properties;
-    const eventMessageId = typeof eventProperties?.messageID === 'string' ? eventProperties.messageID : undefined;
+    const eventData = asRecord(asRecord(event)?.data);
+    const eventMessageId = readString(eventData?.assistantMessageID) ?? readString(eventData?.messageID);
     if (eventMessageId) {
       setLogCtx({ sessionId: this.config.sessionId, messageId: eventMessageId });
     }
@@ -912,28 +905,7 @@ export class OpenCodeRuntime {
       } else if (payloadKey) {
         this.rememberSeenPayloadKey(payloadKey);
       }
-      const diagnosticEvents = toCodeMuxEvent(event, {
-        agentId: this.agentId,
-        sessionId: this.config.sessionId,
-        agentSessionId: this.agentSessionId,
-        sequence: this.eventSequence,
-        durationMs: this.turnStartedAt > 0 ? Date.now() - this.turnStartedAt : 0,
-        terminalSessionIds: this.terminalSessionIds,
-        terminalToolIds: this.terminalToolIds,
-        compactionBoundarySessionIds: this.compactionBoundarySessionIds,
-        compactionSummaryMessageIds: this.compactionSummaryMessageIds,
-        compactionSummaryInFlight: this.compactionSummaryInFlight,
-        assistantMessageIdsBeforeCompaction: this.compactionSummaryInFlight
-          ? this.assistantMessageIdsBeforeCompaction
-          : undefined,
-        assistantMessageIds: this.assistantMessageIds,
-        userMessageIds: this.userMessageIds,
-        turnId: this.turnId,
-        eventIdFactory: this.eventIdFactory,
-        streamingParts: this.streamingParts,
-        toolNamesById: this.toolNamesById,
-        latestUsage: this.latestUsage,
-      });
+      const diagnosticEvents = toCodeMuxEvent(event, this.buildEventContext());
       for (const diagnosticEvent of diagnosticEvents) {
         this.emitEvent(diagnosticEvent);
       }
@@ -1034,28 +1006,7 @@ export class OpenCodeRuntime {
       // Pending Task tools were also tracked as running; ensure the guard reconsiders.
       this.syncGuardWithInteractiveState();
     }
-    const events = toCodeMuxEvent(event, {
-      agentId: this.agentId,
-      sessionId: this.config.sessionId,
-      agentSessionId: this.agentSessionId,
-      sequence: this.eventSequence,
-      durationMs: this.turnStartedAt > 0 ? Date.now() - this.turnStartedAt : 0,
-      terminalSessionIds: this.terminalSessionIds,
-      terminalToolIds: this.terminalToolIds,
-      compactionBoundarySessionIds: this.compactionBoundarySessionIds,
-      compactionSummaryMessageIds: this.compactionSummaryMessageIds,
-      compactionSummaryInFlight: this.compactionSummaryInFlight,
-      assistantMessageIdsBeforeCompaction: this.compactionSummaryInFlight
-        ? this.assistantMessageIdsBeforeCompaction
-        : undefined,
-      assistantMessageIds: this.assistantMessageIds,
-      userMessageIds: this.userMessageIds,
-      turnId: this.turnId,
-      eventIdFactory: this.eventIdFactory,
-      streamingParts: this.streamingParts,
-      toolNamesById: this.toolNamesById,
-      latestUsage: this.latestUsage,
-    });
+    const events = toCodeMuxEvent(event, this.buildEventContext());
     const serialized = JSON.stringify(event);
     if (serialized.toLowerCase().includes('cancelled') || serialized.includes('Task cancelled') || serialized.includes('task was cancelled')) {
       process.stderr.write(`[opencode-task][error] CANCELLED_DETECTED type=${type} sessionId=${eventSessionId ?? this.agentSessionId ?? 'null'} preview=${serialized.slice(0, 800)}\n`);
@@ -1231,6 +1182,30 @@ export class OpenCodeRuntime {
     }
   }
 
+  private buildEventContext(): import('./opencodeEvents.js').OpenCodeEventContext {
+    return {
+      agentId: this.agentId,
+      sessionId: this.config.sessionId,
+      agentSessionId: this.agentSessionId,
+      sequence: this.eventSequence,
+      durationMs: this.turnStartedAt > 0 ? Date.now() - this.turnStartedAt : 0,
+      terminalSessionIds: this.terminalSessionIds,
+      terminalToolIds: this.terminalToolIds,
+      compactionBoundarySessionIds: this.compactionBoundarySessionIds,
+      compactionSummaryInFlight: this.compactionSummaryInFlight,
+      assistantMessageIdsBeforeCompaction: this.compactionSummaryInFlight
+        ? this.assistantMessageIdsBeforeCompaction
+        : undefined,
+      assistantMessageIds: this.assistantMessageIds,
+      userMessageIds: this.userMessageIds,
+      turnId: this.turnId,
+      eventIdFactory: this.eventIdFactory,
+      streamingParts: this.streamingParts,
+      toolNamesById: this.toolNamesById,
+      latestUsage: this.latestUsage,
+    };
+  }
+
   private emitTimelineEvent(event: Record<string, unknown>): void {
     const eventsToEmit: Record<string, unknown>[] = [];
 
@@ -1241,18 +1216,7 @@ export class OpenCodeRuntime {
       const snapshot = this.buildMutationFileSnapshot(event.tool_use_id, event.name, input);
       if (snapshot) {
         eventsToEmit.push(snapshot);
-        this.turnArtifactAggregator.observe(snapshot);
       }
-      this.turnArtifactAggregator.observe(event);
-    } else if (event.type === 'turn_finished') {
-      // 产物汇总按「轮」累积：只发射累计，不在内部 turn 收尾时清空；
-      // 清空发生在下一次 sendInput（新的一轮）。
-      const summary = this.turnArtifactAggregator.flushSummary(this.config.sessionId);
-      if (summary) {
-        eventsToEmit.push(summary as Record<string, unknown>);
-      }
-    } else if (event.type === 'tool_finished') {
-      this.turnArtifactAggregator.observe(event);
     }
 
     eventsToEmit.push(event);
@@ -1271,7 +1235,6 @@ export class OpenCodeRuntime {
     this.terminalToolIds.clear();
     this.toolNamesById.clear();
     this.compactionBoundarySessionIds.clear();
-    this.compactionSummaryMessageIds.clear();
     this.compactionSummaryInFlight = false;
     this.assistantMessageIdsBeforeCompaction.clear();
     this.runningToolIds.clear();
@@ -1312,7 +1275,6 @@ export class OpenCodeRuntime {
       clearTimeout(timer);
     }
     this.questionTimeouts.clear();
-    this.turnArtifactAggregator.reset();
     this.seenEventIds.clear();
     this.seenPayloadKeys.clear();
     this.seenPayloadKeyBytes = 0;
@@ -1320,7 +1282,6 @@ export class OpenCodeRuntime {
     this.terminalSessionIds.clear();
     this.terminalToolIds.clear();
     this.compactionBoundarySessionIds.clear();
-    this.compactionSummaryMessageIds.clear();
     this.compactionSummaryInFlight = false;
     this.assistantMessageIdsBeforeCompaction.clear();
     this.runningToolIds.clear();
@@ -1682,20 +1643,6 @@ function errorMessage(error: unknown): string {
   } catch {
     return String(error);
   }
-}
-
-function isAbortError(error: unknown): boolean {
-  if (error instanceof DOMException && error.name === 'AbortError') {
-    return true;
-  }
-  const message = errorMessage(error).toLowerCase();
-  return (
-    message.includes('aborterror') ||
-    message.includes('operation was aborted') ||
-    message.includes('aborted') ||
-    message.includes('cancelled') ||
-    message.includes('canceled')
-  );
 }
 
 function isFreeTierLimitRetry(event: unknown): boolean {
